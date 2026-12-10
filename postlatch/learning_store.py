@@ -468,7 +468,6 @@ class LearningStore:
             rows = connection.execute(query, values).fetchall()
             return tuple(_discovery_suggestion_record(connection, row) for row in rows)
 
-
     def discovery_suggestion_counts(
         self,
         *,

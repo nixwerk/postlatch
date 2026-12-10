@@ -189,6 +189,7 @@ class RuleDiscoverySuggestionsOutcome:
 class RuleSuggestionCountsOutcome:
     counts: tuple[tuple[str, int], ...]
 
+
 @dataclass(frozen=True, slots=True)
 class RuleDiscoveryReviewRequest:
     operation: str

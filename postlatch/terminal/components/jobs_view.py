@@ -31,7 +31,9 @@ def visible_result_capacity(state: WorkbenchState, height: int) -> int:
     item = _selected_detail_item(state)
     if state.jobs_view == "detail":
         discovery_lines = (
-            0 if item.status in {"running", "stop-requested"} else 1 + bool(item.discovery_proposal_ids)
+            0
+            if item.status in {"running", "stop-requested"}
+            else 1 + bool(item.discovery_proposal_ids)
             if isinstance(item, JobState) and getattr(item.request, "purpose", "route") == "discover"
             else 0
         )
@@ -139,9 +141,7 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
         else:
             processed_text = f"{processed} / max {limit * len(folders)} processed"
         pending_suggestions = (
-            str(item.pending_suggestion_count)
-            if item.pending_suggestion_count is not None
-            else "not measured"
+            str(item.pending_suggestion_count) if item.pending_suggestion_count is not None else "not measured"
         )
         fragments.extend(
             [
@@ -457,10 +457,7 @@ def _live_result_details(row: JobResultRow, width: int) -> list[tuple[str, str]]
         details = ("   No deterministic Matcher or JEV classification was produced.",)
     else:
         details = ("   Classification details are unavailable.",)
-    return [
-        ("class:muted", truncate_display_width(terminal_line(detail), width) + "\n") for detail in details
-    ]
-
+    return [("class:muted", truncate_display_width(terminal_line(detail), width) + "\n") for detail in details]
 
 
 def _stored_row(run: ProgressRun, result: MessageResult, width: int, *, selected: bool = False) -> tuple[str, str]:
@@ -493,6 +490,7 @@ def _stored_row(run: ProgressRun, result: MessageResult, width: int, *, selected
     if result.error_code:
         style += " class:error"
     return style, truncate_display_width(terminal_line(text), width) + "\n"
+
 
 def _error_text(error: object, source_folder: str | None) -> str:
     if isinstance(error, JobResultRow):

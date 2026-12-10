@@ -96,7 +96,6 @@ class JobState:
     def retained_error_count(self) -> int:
         return sum(bool(row.error_code) for batch in self.row_batches for row in batch)
 
-
     @property
     def jev_avoided_count(self) -> int:
         return self.matcher_classification_count
@@ -217,6 +216,7 @@ def result_row(folder: str, message: ProcessedMessage, rules: RuleSet) -> JobRes
         matcher_condition=matcher_condition,
     )
 
+
 def job_items(state: WorkbenchState) -> tuple[JobState | object, ...]:
     active = tuple(reversed(state.jobs))
     active_run_ids = {run.id for job in active for _folder, run in job.progress if getattr(run, "id", None) is not None}
@@ -253,7 +253,6 @@ def selected_job_item(state: WorkbenchState) -> JobState | object | None:
         return None
     index = min(max(state.job_index, 0), len(items) - 1)
     return items[index]
-
 
 
 def live_result_start(state: WorkbenchState, job: JobState, visible_rows: int) -> int:

@@ -253,9 +253,7 @@ def _discovery_suggestion_rows(state: WorkbenchState, width: int) -> StyleAndTex
     filter_rule_id = state.discovery_suggestion_rule_filter
     scope = f"Rule {terminal_line(filter_rule_id)}" if filter_rule_id else "all Rules"
     suggestions = state.discovery_suggestions
-    fragments: StyleAndTextTuples = [
-        ("class:header", f" Matcher suggestions · {len(suggestions)} pending · {scope}\n")
-    ]
+    fragments: StyleAndTextTuples = [("class:header", f" Matcher suggestions · {len(suggestions)} pending · {scope}\n")]
     if not suggestions:
         fragments.append(
             ("class:muted", " No pending suggestions. Run Discover Matchers or return to the Rules list.\n")

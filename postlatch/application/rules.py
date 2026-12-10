@@ -354,7 +354,6 @@ class MatcherDiscoveryReviewOperation:
     def pending_counts(self) -> tuple[tuple[str, int], ...]:
         return self.learning_store.discovery_suggestion_counts(account_key=self.account_key)
 
-
     def get(self, proposal_id: str) -> DiscoverySuggestionRecord | None:
         return self.learning_store.get_discovery_suggestion(
             account_key=self.account_key,

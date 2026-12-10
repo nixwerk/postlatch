@@ -31,6 +31,7 @@ class RuleRunHistoryRequest:
 
     purpose: RuleRunPurpose = "route"
 
+
 RULE_RUN_FIELDS = ("folders", "purpose", "mode", "limit", "sort", "rule_scope", "messages", "submit")
 RULE_RUN_LIMIT_CHOICES: tuple[int | None, ...] = (10, 50, 100, 500, 1000, 5000, 10000, None)
 T = TypeVar("T")

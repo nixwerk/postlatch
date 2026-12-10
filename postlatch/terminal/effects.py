@@ -42,6 +42,7 @@ def safe_exception_message(exc: BaseException) -> str:
         current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
     return "; ".join(parts)[:_MAX_ERROR_MESSAGE_LENGTH]
 
+
 _MAILBOX_WRITES = frozenset(
     {
         "mail.apply",

@@ -113,6 +113,7 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     assert not route_again.apply
     assert route_again.move_field(1).cycle_value(1).apply
 
+
 def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None:
     draft = RuleRunDraft(folders=("INBOX",), field_index=0).toggle_folder_picker()
     assert draft.folder_picker_open
@@ -152,7 +153,6 @@ def test_rule_run_form_loads_local_history_and_routes_message_selection() -> Non
     selected = reduce(focused, "rule-run-form.next-value")
     assert selected.state.overlay.draft.message_selection == "pending"
     assert selected.effects == ()
-
 
     purpose_field = reduce(loaded.state, "rule-run-form.next-field")
     discovery = reduce(purpose_field.state, "rule-run-form.next-value")

@@ -325,8 +325,6 @@ def _history_check(
 
 def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkeypatch) -> None:
 
-
-
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = {1}
     rules = _rules()
@@ -377,8 +375,6 @@ def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkey
         )[1].status
         == "checked"
     )
-
-
 
 
 def test_discovery_check_history_is_isolated_from_routing_queues(tmp_path, monkeypatch) -> None:
@@ -442,7 +438,6 @@ def test_discovery_check_history_is_isolated_from_routing_queues(tmp_path, monke
     assert mailbox.moved == []
 
 
-
 def test_discovery_history_does_not_hide_routing_outdated_queue(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = set()
@@ -484,6 +479,7 @@ def test_discovery_history_does_not_hide_routing_outdated_queue(tmp_path, monkey
     assert tuple(message.uid for message in discovery.messages) == (1, 2)
     assert all(check.rules_fingerprint == route_history.run.rules_fingerprint for check in old_route_checks.values())
     assert tuple(message.uid for message in outdated.messages) == (1, 2)
+
 
 def test_continue_skips_250_known_uids_and_processes_limit_of_1000_eligible(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
@@ -974,7 +970,6 @@ def test_processing_defers_auto_matcher_merge_until_batch_completion(tmp_path, m
     assert report.learning_events[-1].status == "merged"
 
 
-
 @pytest.mark.parametrize("outcome", ["preview", "stopped", "failed"])
 def test_auto_matchers_are_not_persisted_without_a_successful_apply(outcome, tmp_path, monkeypatch) -> None:
     rules = _learning_rules()
@@ -1002,6 +997,7 @@ def test_auto_matchers_are_not_persisted_without_a_successful_apply(outcome, tmp
         )
         assert report.run.status == "stopped"
     else:
+
         def fail_after_first(_message, _run) -> None:
             raise RuntimeError("stop before apply completion")
 
@@ -1014,6 +1010,7 @@ def test_auto_matchers_are_not_persisted_without_a_successful_apply(outcome, tmp
             )
 
     assert rules_path.read_bytes() == original_rules
+
 
 def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatch) -> None:
     class HybridJev(_FakeLearningJev):
@@ -1456,7 +1453,6 @@ def test_parse_error_is_reported_without_stopping_later_messages(monkeypatch, tm
     assert store.list_runs(account_key=engine.account_key, source_folder="INBOX")[0].error_count == 1
 
 
-
 def test_scan_stage_failures_include_context_and_chained_causes(tmp_path, monkeypatch) -> None:
     for stage in ("find_next_uids", "checks_for_uids", "fetch_items", "progress_write", "result_stream"):
         stage_dir = tmp_path / stage
@@ -1505,7 +1501,6 @@ def test_learning_bookkeeping_failure_has_stage_context(tmp_path, monkeypatch) -
     assert error.value.folder == "INBOX"
     assert error.value.uids == (1,)
     assert isinstance(error.value.__cause__, ValueError)
-
 
 
 def test_failed_apply_run_resumes_after_last_confirmed_move(tmp_path, monkeypatch) -> None:

@@ -135,7 +135,6 @@ def test_unknown_charset_in_fetched_batch_does_not_block_following_message() -> 
     assert items[1].message.subject == "Message 2"
 
 
-
 def test_parse_failure_is_isolated_to_its_uid(monkeypatch) -> None:
     client = _client((1, 2, 3))
     parse = parse_message

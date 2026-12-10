@@ -40,7 +40,6 @@ def test_config_push_and_pull_share_a_lane() -> None:
     assert _lane("config.ledger.push") == _lane("config.ledger.pull.apply") == _lane("system.reload")
 
 
-
 def test_effect_runner_preserves_safe_exception_details() -> None:
     async def execute(_effect: Effect) -> None:
         cause = ValueError("UID response mismatch, token=hidden-token")

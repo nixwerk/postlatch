@@ -64,6 +64,7 @@ def _connected_state() -> WorkbenchState:
         routing_rules=RuleSet(),
     )
 
+
 def test_tui_rule_run_uses_the_configured_rules_path_and_refreshes_after_auto_merge(tmp_path, monkeypatch) -> None:
     from postlatch.application.rule_run import RuleRunRequest
     from postlatch.routing_config import write_routing_rules
@@ -139,6 +140,7 @@ def test_tui_rule_run_uses_the_configured_rules_path_and_refreshes_after_auto_me
     assert analysis_service.rules is outcome.rules
     assert action_service.rules is outcome.rules
 
+
 def test_discovery_x_form_preflight_forces_read_only_mode() -> None:
     opened = reduce(_connected_state(), "mail.rule-run")
     draft = replace(opened.state.overlay.draft, purpose="discover", apply=True, field_index=7)
@@ -150,7 +152,6 @@ def test_discovery_x_form_preflight_forces_read_only_mode() -> None:
     assert request.apply is False
     assert request.message_selection == "continue"
     assert preflight.state.status == "Checking read-only Matcher discovery scope…"
-
 
 
 def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
@@ -317,7 +318,6 @@ def test_rule_run_results_retain_source_folder_and_matcher_provenance() -> None:
     assert manual_row.matcher_condition == "from=manual@example.org"
 
 
-
 def test_job_result_details_explain_matcher_origin_condition_and_jev_skip() -> None:
     for origin in ("manual", "learned"):
         row = JobResultRow(
@@ -427,6 +427,7 @@ def test_job_result_navigation_opens_owning_rule_or_matcher() -> None:
     assert rule_view.workspace is Workspace.RULES
     assert rule_view.rules_view == "detail"
     assert rule_view.rule_index == 0
+
 
 def test_live_progress_batches_update_counters_and_keep_each_source_folder() -> None:
     request = SimpleNamespace(folders=("INBOX", "Archive"), apply=False)
@@ -590,8 +591,6 @@ def test_job_detail_separates_current_counters_from_saved_run_totals() -> None:
     assert "2889 scanned / max 1000" not in rendered
 
 
-
-
 def test_failed_saved_run_summary_is_marked_resumable() -> None:
     durable = SimpleNamespace(status="failed", scanned_count=1423, match_count=1410, moved_count=1410, error_count=0)
     job = JobState("job-id", SimpleNamespace(folders=("INBOX.Junk",), apply=True), progress=(("INBOX.Junk", durable),))
@@ -604,6 +603,7 @@ def test_failed_saved_run_summary_is_marked_resumable() -> None:
 
     rendered = "".join(text for _style, text in jobs_rows(state, width=120, height=30))
     assert "Saved run · INBOX.Junk: failed · resumable · scanned total 1423" in rendered
+
 
 def test_live_job_retention_is_bounded_and_reported() -> None:
     rows = tuple(
@@ -732,8 +732,6 @@ def test_rule_run_execution_failure_retains_apply_reconciliation_warning() -> No
     assert "previously confirmed actions may already have completed" in failed.error_detail.lower()
 
 
-
-
 def test_rule_run_failure_details_include_safe_cause_and_last_durable_progress() -> None:
     request = SimpleNamespace(folders=("INBOX.Junk",), apply=True)
     progress = SimpleNamespace(cursor_uid=15975, scanned_count=1423, updated_at="2026-12-10T12:00:00+00:00")
@@ -750,14 +748,12 @@ def test_rule_run_failure_details_include_safe_cause_and_last_durable_progress()
 
     failed = reduce_event(state, event)
     assert "FETCH response UID does not match its UID key." in failed.state.jobs[0].error_detail
-    assert (
-        "Last durable progress: INBOX.Junk · 1423 processed · cursor UID 15975."
-        in failed.state.jobs[0].error_detail
-    )
+    assert "Last durable progress: INBOX.Junk · 1423 processed · cursor UID 15975." in failed.state.jobs[0].error_detail
     assert "Previously confirmed actions may already have completed." in failed.state.jobs[0].error_detail
     rendered = "".join(text for _style, text in jobs_rows(failed.state, width=120, height=30))
     assert "FETCH response UID does not match its UID key." in rendered
     assert "cursor UID 15975" in rendered
+
 
 def test_rule_run_completion_reports_message_selection_statistics() -> None:
     report = SimpleNamespace(
@@ -783,7 +779,6 @@ def test_rule_run_completion_reports_message_selection_statistics() -> None:
 
     assert completed.state.status == ("Rule run completed: INBOX; processed=8 discovered=15 skipped_history=7")
     assert completed.effects == ()
-
 
 
 def test_auto_merge_execution_outcome_replaces_workbench_rules() -> None:
@@ -822,6 +817,7 @@ def test_auto_merge_execution_outcome_replaces_workbench_rules() -> None:
     assert completed.state.rules_generation == state.rules_generation + 1
     next_run = reduce(completed.state, "mail.preview-rules")
     assert next_run.effects[0].payload.rules is refreshed_rules
+
 
 def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
     request = SimpleNamespace(

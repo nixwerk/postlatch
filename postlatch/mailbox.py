@@ -287,6 +287,7 @@ class MailboxItem:
     skip_reason: str | None = None
     error_code: str | None = None
 
+
 class FolderCatalog:
     """A read-only account-wide view of IMAP folder metadata."""
 

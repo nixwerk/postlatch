@@ -397,7 +397,6 @@ match_at = 0.90
     assert saved.state.rule_operation_running
 
 
-
 def test_rule_editor_round_trips_learned_via() -> None:
     from postlatch.terminal.rule_editor import parse_rule_editor, rule_editor_text
 
@@ -415,6 +414,7 @@ def test_rule_editor_round_trips_learned_via() -> None:
         rule,
         matchers=(matcher,),
     )
+
 
 def test_rule_mutation_result_refreshes_rules_and_invalidates_old_evaluation() -> None:
     old_rules = RuleSet((_rule(),))
@@ -686,7 +686,6 @@ def test_rule_removal_confirmation_only_removes_definition() -> None:
     assert not confirmed.state.action_running
 
 
-
 def test_learning_mode_l_control_shows_descriptions_and_respects_rule_constraints() -> None:
     state = _rules_state()
     assert action_for_key("L", state).id == "rules.learning-mode"
@@ -733,9 +732,7 @@ def test_learning_mode_l_control_shows_descriptions_and_respects_rule_constraint
     )
     delete_state = _rules_state(rules=RuleSet((delete_rule,)))
     constrained = reduce(delete_state, "rules.learning-mode")
-    assert constrained.state.overlay.choices == (
-        "Off · unavailable for DELETE or rules without a JEV fallback",
-    )
+    assert constrained.state.overlay.choices == ("Off · unavailable for DELETE or rules without a JEV fallback",)
     assert reduce(constrained.state, "overlay.select").effects == ()
 
     header_rule = RoutingRule(

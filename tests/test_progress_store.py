@@ -70,8 +70,6 @@ def test_begin_run_resumes_same_identity_and_preserves_stable_high_watermark(tmp
     assert store.results(first.id) == ()
 
 
-
-
 def test_failed_and_stopped_runs_resume_only_with_matching_identity(tmp_path) -> None:
     store = ProgressStore(tmp_path / "progress.sqlite3")
     first = _begin(store)
@@ -106,6 +104,7 @@ def test_failed_and_stopped_runs_resume_only_with_matching_identity(tmp_path) ->
     incompatible = _begin(store, fingerprint="fingerprint-b")
     assert incompatible.id != first.id
     assert store.get_run(first.id).status == "superseded"
+
 
 def test_discovery_runs_use_distinct_progress_identities(tmp_path) -> None:
     store = ProgressStore(tmp_path / "progress.sqlite3")

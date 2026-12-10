@@ -274,7 +274,6 @@ def test_rule_run_form_renders_message_queues_and_local_history() -> None:
     assert "1000 per folder" in multi_rendered
     assert "Up to 1000 unchecked messages per selected folder" in multi_rendered
 
-
     discovery_draft = replace(
         overlay.draft,
         purpose="discover",

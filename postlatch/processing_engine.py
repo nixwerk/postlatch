@@ -64,7 +64,6 @@ class ProcessingError(RuntimeError):
     """A routing run cannot safely proceed."""
 
 
-
 class ProcessingStageError(ProcessingError):
     def __init__(self, stage: str, folder: str, cursor_uid: int | None, uids: tuple[int, ...] = ()) -> None:
         self.stage = stage
@@ -75,6 +74,7 @@ class ProcessingStageError(ProcessingError):
         if uids:
             context += f", UIDs={uids}"
         super().__init__(f"Rule processing failed ({context})")
+
 
 @dataclass(frozen=True, slots=True)
 class ProcessedMessage:
@@ -1231,10 +1231,7 @@ class ProcessingEngine:
             if not uids:
                 return ProcessingReport(run, (), preview=False, retry_only=True, exhausted=True)
             messages: list[ProcessedMessage] = []
-            items = {
-                item.uid: item
-                for item in mailbox.fetch_items(uids, high_watermark_uid=run.high_watermark_uid)
-            }
+            items = {item.uid: item for item in mailbox.fetch_items(uids, high_watermark_uid=run.high_watermark_uid)}
             for uid in uids:
                 if should_stop is not None and should_stop():
                     run = self.progress_store.stop_run(run.id)
@@ -1310,9 +1307,7 @@ def _plan_matches_run(
     message: MailMessage,
     rules: RuleSet,
 ) -> bool:
-    processing_mode = (
-        "single-rule" if run.mode in {"single-rule", "discovery-single-rule"} else "full"
-    )
+    processing_mode = "single-rule" if run.mode in {"single-rule", "discovery-single-rule"} else "full"
     if (
         plan.folder != folder
         or plan.uid != uid

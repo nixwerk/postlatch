@@ -161,7 +161,6 @@ def test_learning_store_persists_stable_discovery_suggestions_and_bounded_metada
         )
 
 
-
 def test_matcher_suggestions_share_one_queue_across_learning_sources(tmp_path) -> None:
     store = LearningStore(tmp_path / "learning.sqlite3")
     for index, source in enumerate(("discovery", "background", "message"), start=1):

@@ -2,12 +2,45 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from .sanitize import terminal_line
 from .state import RequestToken
+
+_MAX_ERROR_MESSAGE_LENGTH = 800
+_MAX_CAUSE_DEPTH = 3
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(password|passwd|passphrase|token|secret|credential|authorization)\b"
+    r"(\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+_AUTHORIZATION_HEADER = re.compile(r"(?i)(\bauthorization\s*:\s*)(?:basic|bearer)\s+[^\s,;]+")
+_CREDENTIAL_URL = re.compile(r"(?i)(://[^:/@\s]+:)[^@/\s]+(@)")
+
+
+def safe_exception_message(exc: BaseException) -> str:
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    for depth in range(_MAX_CAUSE_DEPTH):
+        if current is None or id(current) in seen:
+            break
+        seen.add(id(current))
+        try:
+            message = str(current)
+        except Exception:
+            message = ""
+        message = _AUTHORIZATION_HEADER.sub(r"\1[redacted]", message)
+        message = _SECRET_ASSIGNMENT.sub(r"\1\2[redacted]", message)
+        message = _CREDENTIAL_URL.sub(r"\1[redacted]\2", message)
+        message = terminal_line(message)
+        if message:
+            parts.append(message if depth == 0 else f"caused by {type(current).__name__}: {message}")
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return "; ".join(parts)[:_MAX_ERROR_MESSAGE_LENGTH]
 
 _MAILBOX_WRITES = frozenset(
     {
@@ -59,6 +92,7 @@ class EffectEvent:
     token: RequestToken = field(default_factory=lambda: RequestToken(0))
     result: Any = field(default=None, repr=False)
     error_type: str | None = None
+    error_message: str | None = None
 
 
 class EffectRunner:
@@ -94,7 +128,13 @@ class EffectRunner:
                     if inspect.isawaitable(result):
                         result = await result
             except Exception as exc:
-                event = EffectEvent(effect.kind, effect.payload, effect.token, error_type=type(exc).__name__)
+                event = EffectEvent(
+                    effect.kind,
+                    effect.payload,
+                    effect.token,
+                    error_type=type(exc).__name__,
+                    error_message=safe_exception_message(exc),
+                )
             else:
                 event = EffectEvent(effect.kind, effect.payload, effect.token, result=result)
             self._dispatch(event)

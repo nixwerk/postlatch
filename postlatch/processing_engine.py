@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -17,9 +18,11 @@ from .message import MailMessage
 from .progress_store import (
     CheckStatus,
     MessageCheck,
+    ProgressPurpose,
     ProgressResumeError,
     ProgressRun,
     ProgressStore,
+    ProgressStoreError,
     RunMode,
     SortDirection,
     account_identity_key,
@@ -54,12 +57,24 @@ from .rule_learning import MatcherProposal, learn_matcher_proposal
 PROCESSING_BATCH_SIZE = 50
 
 MessageSelection = Literal["continue", "pending", "outdated", "errors", "all"]
-RuleRunPurpose = Literal["route", "discover"]
+RuleRunPurpose = ProgressPurpose
 
 
 class ProcessingError(RuntimeError):
     """A routing run cannot safely proceed."""
 
+
+
+class ProcessingStageError(ProcessingError):
+    def __init__(self, stage: str, folder: str, cursor_uid: int | None, uids: tuple[int, ...] = ()) -> None:
+        self.stage = stage
+        self.folder = folder
+        self.cursor_uid = cursor_uid
+        self.uids = uids
+        context = f"stage={stage}, folder={folder}, cursor UID {cursor_uid if cursor_uid is not None else '-'}"
+        if uids:
+            context += f", UIDs={uids}"
+        super().__init__(f"Rule processing failed ({context})")
 
 @dataclass(frozen=True, slots=True)
 class ProcessedMessage:
@@ -128,6 +143,7 @@ class _PendingMatcher:
 class _LearningRunState:
     rules: RuleSet
     folder: str
+    uidvalidity: int
     account_key: str
     store: LearningStore
     rules_path: Path | None
@@ -236,6 +252,36 @@ class _LearningRunState:
             )
             self.events.append(LearningEvent(message.uid, target.id, "auto_pending", candidate.id))
         else:
+            assert proposal.candidate_confidence is not None
+            assert proposal.safe_probability is not None
+            assert proposal.exclusive_probability is not None
+            self.store.record_discovery_suggestion(
+                account_key=self.account_key,
+                rule_id=target.id,
+                target_action=target.action.value,
+                classification_fingerprint=classification_fingerprint,
+                candidate_fingerprint=candidate.fingerprint,
+                candidate=candidate.match.as_dict(),
+                support_count=1,
+                sample_match_count=1,
+                candidate_confidence=proposal.candidate_confidence,
+                safe_probability=proposal.safe_probability,
+                exclusive_probability=proposal.exclusive_probability,
+                model=proposal.model,
+                request_id=proposal.request_id,
+                source="background",
+                evidence=(
+                    {
+                        "source_folder": self.folder,
+                        "uidvalidity": self.uidvalidity,
+                        "uid": message.uid,
+                        "jev_rule_id": target.id,
+                        "semantic_confidence": proposal.semantic_confidence,
+                        "from_address": message.from_address or "",
+                        "subject": message.subject,
+                    },
+                ),
+            )
             self.review_suggestions += 1
             self.events.append(LearningEvent(message.uid, target.id, "review", candidate.id))
 
@@ -476,7 +522,7 @@ class ProcessingEngine:
         self._rules_path = Path(rules_path) if rules_path is not None else None
         self._learning_jev_factory = learning_jev_factory if learning_jev_factory is not None else new_decision_engine
 
-    def _new_learning_state(self, folder: str, rule_scope: str | None) -> _LearningRunState | None:
+    def _new_learning_state(self, folder: str, rule_scope: str | None, uidvalidity: int) -> _LearningRunState | None:
         enabled_rules = self.rules.enabled_rules(folder)
         eligible_rules = (
             enabled_rules if rule_scope is None else tuple(rule for rule in enabled_rules if rule.id == rule_scope)
@@ -487,6 +533,7 @@ class ProcessingEngine:
         return _LearningRunState(
             rules=self.rules,
             folder=folder,
+            uidvalidity=uidvalidity,
             account_key=self.account_key,
             store=store,
             rules_path=self._rules_path,
@@ -553,7 +600,10 @@ class ProcessingEngine:
             raise ProcessingError("--allow-delete requires apply mode")
 
         folder = mailbox.folder
-        mode: RunMode = "single-rule" if rule_scope is not None else "full"
+        if purpose == "discover":
+            mode: RunMode = "discovery-single-rule" if rule_scope is not None else "discovery"
+        else:
+            mode = "single-rule" if rule_scope is not None else "full"
         config_store_folder = self.settings.config_store.folder if self.settings.config_store is not None else None
         try:
             self.rules.validate_destinations(folder, config_store_folder=config_store_folder)
@@ -601,24 +651,34 @@ class ProcessingEngine:
                 sort_direction=sort_direction,
                 new_run=new_run,
             )
-            learning_state = self._new_learning_state(folder, rule_scope) if purpose == "route" else None
-            discovery_state = (
-                self._new_discovery_state(folder, rule_scope, run.uidvalidity) if purpose == "discover" else None
-            )
-            return self._scan(
-                mailbox,
-                evaluator,
-                run=run,
-                rule_scope=rule_scope,
-                apply=apply,
-                allow_delete=allow_delete,
-                limit=limit,
-                message_selection=message_selection,
-                on_result=on_result,
-                should_stop=should_stop,
-                learning_state=learning_state,
-                discovery_state=discovery_state,
-            )
+            try:
+                learning_state = (
+                    self._new_learning_state(folder, rule_scope, run.uidvalidity) if purpose == "route" else None
+                )
+                discovery_state = (
+                    self._new_discovery_state(folder, rule_scope, run.uidvalidity) if purpose == "discover" else None
+                )
+                return self._scan(
+                    mailbox,
+                    evaluator,
+                    run=run,
+                    purpose=purpose,
+                    rule_scope=rule_scope,
+                    apply=apply,
+                    allow_delete=allow_delete,
+                    limit=limit,
+                    message_selection=message_selection,
+                    on_result=on_result,
+                    should_stop=should_stop,
+                    learning_state=learning_state,
+                    discovery_state=discovery_state,
+                )
+            except Exception:
+                try:
+                    self.progress_store.fail_run(run.id)
+                except Exception:
+                    pass
+                raise
 
     def _scan(
         self,
@@ -626,6 +686,7 @@ class ProcessingEngine:
         evaluator: SemanticRoutingEvaluator,
         *,
         run: ProgressRun,
+        purpose: RuleRunPurpose,
         rule_scope: str | None,
         message_selection: MessageSelection,
         apply: bool,
@@ -640,19 +701,22 @@ class ProcessingEngine:
         processed = 0
         discovered = 0
         skipped_history = 0
-        scan_cursor: int | None = None
+        scan_cursor = run.cursor_uid
         exhausted = False
         stopped = False
         stopped_by_user = False
-        scope_key = check_scope_key(rule_scope)
+        scope_key = check_scope_key(rule_scope, purpose=purpose)
         while limit is None or processed < limit:
-            uids = mailbox.find_next_uids(
-                cursor_uid=scan_cursor,
-                high_watermark_uid=run.high_watermark_uid,
-                lower_bound_uid=0,
-                limit=PROCESSING_BATCH_SIZE,
-                direction=run.sort_direction,
-            )
+            try:
+                uids = mailbox.find_next_uids(
+                    cursor_uid=scan_cursor,
+                    high_watermark_uid=run.high_watermark_uid,
+                    lower_bound_uid=0,
+                    limit=PROCESSING_BATCH_SIZE,
+                    direction=run.sort_direction,
+                )
+            except Exception as exc:
+                raise ProcessingStageError("find_next_uids", mailbox.folder, run.cursor_uid) from exc
             if not uids:
                 exhausted = True
                 break
@@ -662,13 +726,16 @@ class ProcessingEngine:
             if message_selection == "all":
                 checks: dict[int, MessageCheck] = {}
             else:
-                checks = self.progress_store.checks_for_uids(
-                    account_key=self.account_key,
-                    source_folder=mailbox.folder,
-                    uidvalidity=run.uidvalidity,
-                    scope_key=scope_key,
-                    uids=uids,
-                )
+                try:
+                    checks = self.progress_store.checks_for_uids(
+                        account_key=self.account_key,
+                        source_folder=mailbox.folder,
+                        uidvalidity=run.uidvalidity,
+                        scope_key=scope_key,
+                        uids=uids,
+                    )
+                except Exception as exc:
+                    raise ProcessingStageError("checks_for_uids", mailbox.folder, run.cursor_uid, uids) from exc
             eligible = [
                 uid
                 for uid in uids
@@ -686,44 +753,59 @@ class ProcessingEngine:
                 limit_deferred = eligible_count > remaining
                 eligible = eligible[:remaining]
 
-            items = (
-                {
-                    item.uid: item
-                    for item in mailbox.fetch_items(tuple(eligible), high_watermark_uid=run.high_watermark_uid)
-                }
-                if eligible
-                else {}
-            )
+            if eligible:
+                try:
+                    items = {
+                        item.uid: item
+                        for item in mailbox.fetch_items(tuple(eligible), high_watermark_uid=run.high_watermark_uid)
+                    }
+                except Exception as exc:
+                    raise ProcessingStageError("fetch_items", mailbox.folder, run.cursor_uid, tuple(eligible)) from exc
+            else:
+                items = {}
             for uid in eligible:
                 if should_stop is not None and should_stop():
                     stopped = True
                     stopped_by_user = True
                     break
                 item = items.get(uid, MailboxItem(uid, skip_reason="message disappeared before body fetch"))
-                result, run, stop = self._process_one(
-                    mailbox,
-                    evaluator,
-                    item,
-                    run=run,
-                    rule_scope=rule_scope,
-                    apply=apply,
-                    allow_delete=allow_delete,
-                    learning_state=learning_state,
-                    discovery_state=discovery_state,
-                )
-                self.progress_store.upsert_check(
-                    _message_check_from_result(
-                        result,
+                try:
+                    result, run, stop = self._process_one(
+                        mailbox,
+                        evaluator,
+                        item,
                         run=run,
-                        scope_key=scope_key,
-                        checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                        rule_scope=rule_scope,
                         apply=apply,
+                        allow_delete=allow_delete,
+                        learning_state=learning_state,
+                        discovery_state=discovery_state,
                     )
-                )
+                except ProcessingStageError:
+                    raise
+                except (ProgressStoreError, sqlite3.Error) as exc:
+                    raise ProcessingStageError("progress_write", mailbox.folder, run.cursor_uid, (uid,)) from exc
+                except Exception as exc:
+                    raise ProcessingStageError("process_message", mailbox.folder, run.cursor_uid, (uid,)) from exc
+                try:
+                    self.progress_store.upsert_check(
+                        _message_check_from_result(
+                            result,
+                            run=run,
+                            scope_key=scope_key,
+                            checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                            apply=apply,
+                        )
+                    )
+                except Exception as exc:
+                    raise ProcessingStageError("progress_write", mailbox.folder, run.cursor_uid, (uid,)) from exc
                 messages.append(result)
                 processed += 1
                 if on_result is not None:
-                    on_result(result, run)
+                    try:
+                        on_result(result, run)
+                    except Exception as exc:
+                        raise ProcessingStageError("result_stream", mailbox.folder, run.cursor_uid, (uid,)) from exc
                 if stop:
                     stopped = True
                     break
@@ -733,13 +815,28 @@ class ProcessingEngine:
                 exhausted = True
                 break
 
+        if stopped:
+            try:
+                run = self.progress_store.stop_run(run.id)
+            except Exception as exc:
+                raise ProcessingStageError("progress_write", mailbox.folder, run.cursor_uid) from exc
+
         complete = exhausted and not stopped
         if apply and complete:
-            run = self.progress_store.complete_run(run.id)
+            try:
+                run = self.progress_store.complete_run(run.id)
+            except Exception as exc:
+                raise ProcessingStageError("progress_write", mailbox.folder, run.cursor_uid) from exc
         if learning_state is not None:
-            learning_state.finish(apply=apply, complete=complete)
+            try:
+                learning_state.finish(apply=apply, complete=complete)
+            except Exception as exc:
+                raise ProcessingStageError("learning_finish", mailbox.folder, run.cursor_uid) from exc
         if discovery_state is not None:
-            discovery_state.finish()
+            try:
+                discovery_state.finish()
+            except Exception as exc:
+                raise ProcessingStageError("discovery_finish", mailbox.folder, run.cursor_uid) from exc
         discovery_fields = discovery_state.report_fields() if discovery_state is not None else {}
         learning_fields = (
             learning_state.report_fields()
@@ -794,10 +891,16 @@ class ProcessingEngine:
                 code = None
             else:
                 outcome = "error"
-                code = "MessageUnavailable"
+                code = item.error_code or "MessageUnavailable"
             if apply:
-                run = self.progress_store.record_result(run.id, uid=uid, outcome=outcome, error_code=code)
-            return ProcessedMessage(uid, outcome, error_code=code), run, False
+                run = self.progress_store.record_result(
+                    run.id,
+                    uid=uid,
+                    outcome=outcome,
+                    error_code=code,
+                    detail=item.skip_reason,
+                )
+            return ProcessedMessage(uid, outcome, error_code=code, detail=item.skip_reason), run, False
 
         try:
             plan = evaluator.plan(mailbox.folder, item.message, self.rules, rule_scope=rule_scope)
@@ -826,7 +929,10 @@ class ProcessingEngine:
             return ProcessedMessage(uid, "error", plan=plan, error_code="InvalidRoutingPlan"), run, False
 
         if learning_state is not None:
-            learning_state.observe(item.message, plan)
+            try:
+                learning_state.observe(item.message, plan)
+            except Exception as exc:
+                raise ProcessingStageError("learning_bookkeeping", mailbox.folder, run.cursor_uid, (uid,)) from exc
 
         if any(result.state is EvaluationState.ERROR for result in plan.rule_results):
             if apply:
@@ -842,7 +948,10 @@ class ProcessingEngine:
             return ProcessedMessage(uid, "error", plan=plan, error_code="RuleEvaluationError"), run, False
 
         if discovery_state is not None:
-            discovery_state.observe(item.message, plan)
+            try:
+                discovery_state.observe(item.message, plan)
+            except Exception as exc:
+                raise ProcessingStageError("discovery_bookkeeping", mailbox.folder, run.cursor_uid, (uid,)) from exc
         action = plan.configured_action
         if plan.winner_rule_id is None or action is None:
             if apply:
@@ -1101,7 +1210,7 @@ class ProcessingEngine:
                 if candidate.mode == mode
                 and candidate.rule_scope == rule_scope
                 and candidate.rules_fingerprint == fingerprint
-                and candidate.status in {"active", "completed"}
+                and candidate.status in {"active", "completed", "failed", "stopped"}
                 and candidate.error_count > 0
             ),
             None,
@@ -1116,55 +1225,67 @@ class ProcessingEngine:
         if run.sort_direction != sort_direction:
             raise ProcessingError("retry sort direction must match the original run")
 
-        was_completed = run.status == "completed"
-        uids = self.progress_store.retry_errors(run.id, limit=limit)
-        if not uids:
-            return ProcessingReport(run, (), preview=False, retry_only=True, exhausted=True)
-        messages: list[ProcessedMessage] = []
-        items = {item.uid: item for item in mailbox.fetch_items(uids, high_watermark_uid=run.high_watermark_uid)}
-        for uid in uids:
-            if should_stop is not None and should_stop():
-                return ProcessingReport(
-                    run,
-                    tuple(messages),
-                    preview=False,
-                    retry_only=True,
-                    exhausted=False,
-                    stopped_by_user=True,
-                )
-            result, run, stopped = self._process_one(
-                mailbox,
-                evaluator,
-                items.get(uid, MailboxItem(uid, skip_reason="message disappeared before body fetch")),
-                run=run,
-                rule_scope=rule_scope,
-                apply=True,
-                allow_delete=allow_delete,
-            )
-            messages.append(result)
-            self.progress_store.upsert_check(
-                _message_check_from_result(
-                    result,
+        try:
+            was_completed = run.status == "completed"
+            uids = self.progress_store.retry_errors(run.id, limit=limit)
+            if not uids:
+                return ProcessingReport(run, (), preview=False, retry_only=True, exhausted=True)
+            messages: list[ProcessedMessage] = []
+            items = {
+                item.uid: item
+                for item in mailbox.fetch_items(uids, high_watermark_uid=run.high_watermark_uid)
+            }
+            for uid in uids:
+                if should_stop is not None and should_stop():
+                    run = self.progress_store.stop_run(run.id)
+                    return ProcessingReport(
+                        run,
+                        tuple(messages),
+                        preview=False,
+                        retry_only=True,
+                        exhausted=False,
+                        stopped_by_user=True,
+                    )
+                result, run, stopped = self._process_one(
+                    mailbox,
+                    evaluator,
+                    items.get(uid, MailboxItem(uid, skip_reason="message disappeared before body fetch")),
                     run=run,
-                    scope_key=check_scope_key(rule_scope),
-                    checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                    rule_scope=rule_scope,
                     apply=True,
+                    allow_delete=allow_delete,
                 )
-            )
-            if on_result is not None:
-                on_result(result, run)
-            if stopped:
-                return ProcessingReport(
-                    run,
-                    tuple(messages),
-                    preview=False,
-                    retry_only=True,
-                    exhausted=False,
-                    stopped_on_ambiguous_move=True,
+                messages.append(result)
+                self.progress_store.upsert_check(
+                    _message_check_from_result(
+                        result,
+                        run=run,
+                        scope_key=check_scope_key(rule_scope),
+                        checked_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                        apply=True,
+                    )
                 )
-        if was_completed:
-            run = self.progress_store.complete_run(run.id)
-        return ProcessingReport(run, tuple(messages), preview=False, retry_only=True, exhausted=was_completed)
+                if on_result is not None:
+                    on_result(result, run)
+                if stopped:
+                    run = self.progress_store.stop_run(run.id)
+                    return ProcessingReport(
+                        run,
+                        tuple(messages),
+                        preview=False,
+                        retry_only=True,
+                        exhausted=False,
+                        stopped_on_ambiguous_move=True,
+                    )
+            if was_completed:
+                run = self.progress_store.complete_run(run.id)
+            return ProcessingReport(run, tuple(messages), preview=False, retry_only=True, exhausted=was_completed)
+        except Exception:
+            try:
+                self.progress_store.fail_run(run.id)
+            except Exception:
+                pass
+            raise
 
     def _destinations(self, folder: str, rule_scope: str | None) -> tuple[str, ...]:
         rules = self.rules.enabled_rules(folder)
@@ -1189,10 +1310,13 @@ def _plan_matches_run(
     message: MailMessage,
     rules: RuleSet,
 ) -> bool:
+    processing_mode = (
+        "single-rule" if run.mode in {"single-rule", "discovery-single-rule"} else "full"
+    )
     if (
         plan.folder != folder
         or plan.uid != uid
-        or plan.mode != run.mode
+        or plan.mode != processing_mode
         or plan.rule_scope != rule_scope
         or plan.rules_fingerprint != run.rules_fingerprint
     ):

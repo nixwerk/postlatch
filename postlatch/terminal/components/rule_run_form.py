@@ -45,46 +45,63 @@ def rule_run_form_fragments(
     selected_folders = ", ".join(terminal_line(folder) for folder in draft.folders) or "none selected"
     limit = "Unlimited per folder" if draft.limit is None else f"{draft.limit} per folder"
     sort = "Oldest first" if draft.sort == "oldest" else "Newest first"
-    scope = terminal_line(draft.rule_scope or "All enabled rules")
-    message_selection = {
-        "continue": "Continue",
-        "pending": "Pending actions",
-        "outdated": "Recheck outdated",
-        "errors": "Retry errors",
-        "all": "Recheck all",
-    }[draft.message_selection]
-    queue = {
-        "continue": "unchecked",
-        "pending": "pending",
-        "outdated": "outdated",
-        "errors": "error",
-        "all": "all",
-    }[draft.message_selection]
-    if not draft.folders:
-        start_value = "Disabled · select source folders"
-    elif len(draft.folders) == 1:
-        start_value = (
-            f"All remaining {queue} messages" if draft.limit is None else f"Next {draft.limit} {queue} messages"
-        )
+    purpose = "Discover matchers" if draft.purpose == "discover" else "Classify & route"
+    mode = "Read-only" if draft.purpose == "discover" else "Apply" if draft.apply else "Preview"
+    if draft.purpose == "discover":
+        message_selection = {
+            "continue": "Continue discovery",
+            "all": "Recheck all for discovery",
+        }[draft.message_selection]
+        if not draft.folders:
+            start_value = "Disabled · select source folders"
+        elif draft.limit is None:
+            start_value = "Scan all available messages"
+        elif len(draft.folders) == 1:
+            start_value = f"Scan up to {draft.limit} messages"
+        else:
+            start_value = f"Scan up to {draft.limit} messages per selected folder"
     else:
-        start_value = (
-            f"All remaining {queue} messages per selected folder"
-            if draft.limit is None
-            else f"Up to {draft.limit} {queue} messages per selected folder"
-        )
+        message_selection = {
+            "continue": "Continue",
+            "pending": "Pending actions",
+            "outdated": "Recheck outdated",
+            "errors": "Retry errors",
+            "all": "Recheck all",
+        }[draft.message_selection]
+        queue = {
+            "continue": "unchecked",
+            "pending": "pending",
+            "outdated": "outdated",
+            "errors": "error",
+            "all": "all",
+        }[draft.message_selection]
+        if not draft.folders:
+            start_value = "Disabled · select source folders"
+        elif len(draft.folders) == 1:
+            start_value = (
+                f"All remaining {queue} messages" if draft.limit is None else f"Next {draft.limit} {queue} messages"
+            )
+        else:
+            start_value = (
+                f"All remaining {queue} messages per selected folder"
+                if draft.limit is None
+                else f"Up to {draft.limit} {queue} messages per selected folder"
+            )
     fields = (
         ("Source folders", f"{len(draft.folders)} selected · {selected_folders}"),
-        ("Mode", "Apply" if draft.apply else "Preview"),
+        ("Purpose", purpose),
+        ("Mode", mode),
         ("Limit", limit),
         ("Sort", sort),
-        ("Rule scope", scope),
+        ("Rule scope", terminal_line(draft.rule_scope or "All enabled rules")),
         ("Messages", message_selection),
         ("Start run", start_value),
     )
     fragments = [("class:header", " RULE RUN\n\n")]
     for index, (label, value) in enumerate(fields):
         if index == len(fields) - 1:
-            fragments.append(("class:header", "\n Local history\n"))
+            history_label = "Discovery" if draft.purpose == "discover" else "Local"
+            fragments.append(("class:header", f"\n {history_label} history\n"))
             summary = overlay.history_summary
             if overlay.history_loading:
                 fragments.append(("class:muted", " Loading local database counts…\n"))
@@ -106,10 +123,21 @@ def rule_run_form_fragments(
                 fragments.append(("class:muted", " Counts are local and not reconciled with the server.\n"))
         active = index == draft.field_index
         style = "class:focus" if active else ""
+        if draft.purpose == "discover" and index == 2 and not active:
+            style = "class:muted"
         if index == len(fields) - 1 and not draft.folders:
             style = "class:muted"
         row = f" {'>' if active else ' '} {label:<18} {value}\n"
         fragments.append((style, truncate_display_width(row, width)))
-    fragments.append(("class:muted", "\n All message queues are available in Preview and Apply.\n"))
+    if draft.purpose == "discover":
+        fragments.append(
+            (
+                "class:muted",
+                "\n Discovery classifies with JEV, groups repeated patterns, and creates review suggestions. "
+                "It never moves mail or edits rules.\n",
+            )
+        )
+    else:
+        fragments.append(("class:muted", "\n All message queues are available in Preview and Apply.\n"))
     fragments.append(("class:muted", " j/k field   h/l change   Enter select/start   Space toggle   Esc cancel\n"))
     return fragments

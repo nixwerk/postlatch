@@ -196,6 +196,7 @@ class WorkbenchState:
     learning_preview_ref: MessageRef | None = None
     learning_history: tuple[object, ...] = ()
     discovery_suggestions: tuple[object, ...] = ()
+    pending_suggestion_counts: tuple[tuple[str, int], ...] = ()
     discovery_suggestion_rule_filter: str | None = None
     discovery_suggestion_index: int = 0
     discovery_example_index: int = 0

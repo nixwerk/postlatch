@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from threading import Event
 from typing import TYPE_CHECKING, Literal
 
+from ..rules import describe_match
+
 if TYPE_CHECKING:
     from ..processing_engine import ProcessedMessage
     from ..routing_models import RuleSet
@@ -37,6 +39,8 @@ class JobResultRow:
     error_code: str | None
     applied: bool
     confirmed: bool
+    matcher_id: str | None = None
+    matcher_condition: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +62,13 @@ class JobState:
     jev_classification_count: int = 0
     matcher_classification_count: int = 0
     no_match_count: int = 0
+    discovery_observations: int = 0
+    learning_calls: int = 0
+    auto_matchers_saved: int = 0
+    review_suggestions: int = 0
+    rejected_candidates: int = 0
+    deferred_learning: int = 0
+    pending_suggestion_count: int | None = None
     discovery_candidate_groups: int = 0
     discovery_repeated_groups: int = 0
     discovery_conflicts: int = 0
@@ -84,6 +95,11 @@ class JobState:
     @property
     def retained_error_count(self) -> int:
         return sum(bool(row.error_code) for batch in self.row_batches for row in batch)
+
+
+    @property
+    def jev_avoided_count(self) -> int:
+        return self.matcher_classification_count
 
     def append_rows(self, rows: tuple[JobResultRow, ...]) -> JobState:
         dropped = max(self.row_count + len(rows) - LIVE_RESULT_RETENTION, 0)
@@ -155,20 +171,19 @@ def result_row(folder: str, message: ProcessedMessage, rules: RuleSet) -> JobRes
     plan = message.plan
     rule_id = plan.winner_rule_id if plan is not None else None
     method_value = getattr(plan.classification_method, "value", "unknown") if plan is not None else "unknown"
+    matcher_id = None
+    matcher_condition = None
     if method_value == "matcher":
         method = "Matcher"
         origin = None
-        if plan is not None and rule_id is not None and plan.winner_matcher_id is not None:
+        matcher_id = plan.winner_matcher_id if plan is not None else None
+        if plan is not None and rule_id is not None and matcher_id is not None:
             rule = next((item for item in rules.rules if item.id == rule_id), None)
             matcher = (
-                next(
-                    (item for item in rule.matchers if item.id == plan.winner_matcher_id),
-                    None,
-                )
-                if rule is not None
-                else None
+                next((item for item in rule.matchers if item.id == matcher_id), None) if rule is not None else None
             )
             origin = getattr(getattr(matcher, "origin", None), "value", None)
+            matcher_condition = describe_match(matcher.match) if matcher is not None else None
         provenance = origin or "unknown"
     elif method_value == "jev":
         method = "JEV"
@@ -198,8 +213,9 @@ def result_row(folder: str, message: ProcessedMessage, rules: RuleSet) -> JobRes
         error_code=message.error_code,
         applied=message.applied,
         confirmed=message.confirmed,
+        matcher_id=matcher_id,
+        matcher_condition=matcher_condition,
     )
-
 
 def job_items(state: WorkbenchState) -> tuple[JobState | object, ...]:
     active = tuple(reversed(state.jobs))
@@ -237,3 +253,20 @@ def selected_job_item(state: WorkbenchState) -> JobState | object | None:
         return None
     index = min(max(state.job_index, 0), len(items) - 1)
     return items[index]
+
+
+
+def live_result_start(state: WorkbenchState, job: JobState, visible_rows: int) -> int:
+    maximum = max(job.row_count - max(visible_rows, 1), 0)
+    return maximum if state.job_follow_tail else min(state.job_scroll, maximum)
+
+
+def selected_job_result(state: WorkbenchState, visible_rows: int) -> object | None:
+    if state.selected_progress_run_id:
+        index = state.job_scroll
+        return state.progress_results[index] if index < len(state.progress_results) else None
+    job = selected_job_item(state)
+    if not isinstance(job, JobState):
+        return None
+    rows = job.rows_slice(live_result_start(state, job, visible_rows), 1)
+    return rows[0] if rows else None

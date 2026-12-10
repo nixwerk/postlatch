@@ -8,6 +8,7 @@ from ..jobs import (
     JobResultRow,
     JobState,
     job_items,
+    live_result_start,
     selected_job_item,
 )
 from ..sanitize import terminal_line, truncate_display_width
@@ -30,12 +31,12 @@ def visible_result_capacity(state: WorkbenchState, height: int) -> int:
     item = _selected_detail_item(state)
     if state.jobs_view == "detail":
         discovery_lines = (
-            1 + (0 if item.status in {"running", "stop-requested"} else 1 + bool(item.discovery_proposal_ids))
+            0 if item.status in {"running", "stop-requested"} else 1 + bool(item.discovery_proposal_ids)
             if isinstance(item, JobState) and getattr(item.request, "purpose", "route") == "discover"
             else 0
         )
         header_lines = (
-            10 + len(item.progress) + bool(item.row_count_dropped) + discovery_lines
+            13 + len(item.progress) + bool(item.row_count_dropped) + discovery_lines + (3 if item.row_count else 0)
             if isinstance(item, JobState)
             else 9
         )
@@ -137,6 +138,11 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
             processed_text = f"{processed} / {limit} processed"
         else:
             processed_text = f"{processed} / max {limit * len(folders)} processed"
+        pending_suggestions = (
+            str(item.pending_suggestion_count)
+            if item.pending_suggestion_count is not None
+            else "not measured"
+        )
         fragments.extend(
             [
                 ("class:header", f" Active job {item.id} · {status}\n"),
@@ -151,22 +157,27 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
                     "",
                     f" Progress: {processed_text} · {matched} matched · {moved} moved · {errors} errors\n",
                 ),
+                (
+                    "class:muted",
+                    f" Classification: {item.jev_classification_count} JEV · "
+                    f"{item.matcher_classification_count} Matcher · {item.no_match_count} no match · "
+                    f"{item.jev_avoided_count} JEV avoided\n",
+                ),
+                (
+                    "class:muted",
+                    f" Learning: {item.learning_calls} calls · {item.auto_matchers_saved} auto saved · "
+                    f"{item.review_suggestions} review queued · {item.rejected_candidates} rejected · "
+                    f"{item.deferred_learning} deferred\n",
+                ),
+                ("class:muted", f" Pending Matcher suggestions: {pending_suggestions}\n"),
             ]
         )
         if getattr(request, "purpose", "route") == "discover":
-            fragments.append(
-                (
-                    "class:muted",
-                    " Classification: "
-                    f"{item.jev_classification_count} JEV · {item.matcher_classification_count} Matcher · "
-                    f"{item.no_match_count} no match\n",
-                )
-            )
             if item.status not in {"running", "stop-requested"}:
                 fragments.append(
                     (
                         "class:muted",
-                        " Discovery: "
+                        f" Discovery: {item.discovery_observations} observed · "
                         f"{item.discovery_candidate_groups} candidate groups / "
                         f"{item.discovery_repeated_groups} repeated · "
                         f"{item.discovery_checks} JEV checks · {item.discovery_suggestions} suggestions · "
@@ -191,7 +202,7 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
                 )
             )
         for folder, run in item.progress:
-            fragments.append(("class:muted", terminal_line(_progress_summary(folder, run)) + "\n"))
+            fragments.append(("class:muted", terminal_line(_progress_summary(folder, run, item.status)) + "\n"))
         if state.job_follow_tail:
             follow_text = (
                 " LIVE · following newest results\n"
@@ -201,8 +212,7 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
         else:
             follow_text = f" PAUSED · {state.job_new_rows_while_paused} newer results · G follow live\n"
         fragments.append(("class:muted", follow_text))
-        maximum = max(item.row_count - visible_rows, 0)
-        start_offset = maximum if state.job_follow_tail else min(state.job_scroll, maximum)
+        start_offset = live_result_start(state, item, visible_rows)
         rows = item.rows_slice(start_offset, visible_rows)
         if item.row_count:
             range_text = (
@@ -218,8 +228,10 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
                 "action, destination, applied, confirmed, error\n"
             )
             fragments.append(("class:header", heading))
-            for row in rows:
-                fragments.append(_live_row(row, width))
+            for index, row in enumerate(rows):
+                fragments.append(_live_row(row, width, selected=index == 0))
+                if index == 0:
+                    fragments.extend(_live_result_details(row, width))
         else:
             if item.status in {"running", "stop-requested"}:
                 empty_message = "Waiting for per-message results."
@@ -289,8 +301,8 @@ def _detail_rows(state: WorkbenchState, width: int, visible_rows: int) -> list[t
         start = state.progress_results_offset + state.job_scroll + 1
         end = state.progress_results_offset + state.job_scroll + len(rows)
         fragments.append(("class:muted", f" Showing rows {start}-{end} within this page.\n"))
-        for result in rows:
-            fragments.append(_stored_row(run, result, width))
+        for index, result in enumerate(rows):
+            fragments.append(_stored_row(run, result, width, selected=index == 0))
     elif not state.job_detail_loading and not state.progress_results_total:
         fragments.append(("class:muted", "\n No per-message results are stored for this run.\n"))
     return fragments
@@ -385,9 +397,13 @@ def _job_counts(job: JobState) -> tuple[int, int]:
     return job.processed_count, job.error_count
 
 
-def _progress_summary(folder: str, run: object) -> str:
+def _progress_summary(folder: str, run: object, job_status: str | None = None) -> str:
+    status = getattr(run, "status", "unknown")
+    if status == "active" and job_status == "failed":
+        status = "failed"
+    status_text = f"{status} · resumable" if status in {"failed", "stopped"} else status
     return (
-        f" Saved run · {folder}: {getattr(run, 'status', 'unknown')} · "
+        f" Saved run · {folder}: {status_text} · "
         f"scanned total {getattr(run, 'scanned_count', 0)} · "
         f"matched total {getattr(run, 'match_count', 0)} · "
         f"moved total {getattr(run, 'moved_count', 0)} · "
@@ -400,10 +416,11 @@ def _cursor_text(run: ProgressRun) -> str:
     return str(cursor) if cursor is not None else "-"
 
 
-def _live_row(row: JobResultRow, width: int) -> tuple[str, str]:
+def _live_row(row: JobResultRow, width: int, *, selected: bool = False) -> tuple[str, str]:
     method_text = f"{row.method} ({row.provenance})" if row.method == "Matcher" else row.method
+    prefix = "> " if selected else " "
     text = (
-        f" {row.source_folder}  UID {row.uid}  {row.outcome}  {row.rule_id or '-'}  "
+        f"{prefix}{row.source_folder}  UID {row.uid}  {row.outcome}  {row.rule_id or '-'}  "
         f"{method_text}  {row.action}  {row.destination or '-'}  "
         f"applied={row.applied} confirmed={row.confirmed}  {row.error_code or '-'}"
     )
@@ -420,17 +437,42 @@ def _live_row(row: JobResultRow, width: int) -> tuple[str, str]:
     )
     mode_style = "class:job.apply" if row.applied else "class:job.preview"
     style = f"{mode_style} {outcome_style}"
+    if selected:
+        style += " class:list.selected"
     if row.error_code:
         style += " class:error"
     return style, truncate_display_width(terminal_line(text), width) + "\n"
 
 
-def _stored_row(run: ProgressRun, result: MessageResult, width: int) -> tuple[str, str]:
+def _live_result_details(row: JobResultRow, width: int) -> list[tuple[str, str]]:
+    if row.method == "Matcher":
+        details = (
+            f"   Matcher: {row.matcher_id or 'unknown'} ({row.provenance})",
+            f"   Condition: {row.matcher_condition or 'unavailable in this result'}",
+            "   JEV: skipped because the deterministic Matcher resolved this message.",
+        )
+    elif row.method == "JEV":
+        details = ("   JEV: evaluated because no deterministic Matcher resolved this message.",)
+    elif row.method == "None":
+        details = ("   No deterministic Matcher or JEV classification was produced.",)
+    else:
+        details = ("   Classification details are unavailable.",)
+    return [
+        ("class:muted", truncate_display_width(terminal_line(detail), width) + "\n") for detail in details
+    ]
+
+
+
+def _stored_row(run: ProgressRun, result: MessageResult, width: int, *, selected: bool = False) -> tuple[str, str]:
     action = getattr(result, "configured_action", None)
     action_text = getattr(action, "value", "-") if action is not None else "-"
+    classification_method = getattr(result, "classification_method", None)
+    method = {"matcher": "Matcher", "jev": "JEV", "none": "None"}.get(classification_method, "Unknown")
+    method_text = f"{method} (identity unavailable)" if method == "Matcher" else method
+    prefix = "> " if selected else " "
     text = (
-        f" {run.source_folder}  UID {result.uid}  {result.outcome}  {result.winner_rule_id or '-'}  "
-        f"Unknown  {action_text}  {result.destination or '-'}  "
+        f"{prefix}{run.source_folder}  UID {result.uid}  {result.outcome}  {result.winner_rule_id or '-'}  "
+        f"{method_text}  {action_text}  {result.destination or '-'}  "
         f"applied={result.applied} confirmed={result.confirmed}  {result.error_code or '-'}"
     )
     outcome = result.outcome.lower().replace("_", "-")
@@ -446,10 +488,11 @@ def _stored_row(run: ProgressRun, result: MessageResult, width: int) -> tuple[st
     )
     mode_style = "class:job.apply" if result.applied else "class:job.preview"
     style = f"{mode_style} {outcome_style}"
+    if selected:
+        style += " class:list.selected"
     if result.error_code:
         style += " class:error"
     return style, truncate_display_width(terminal_line(text), width) + "\n"
-
 
 def _error_text(error: object, source_folder: str | None) -> str:
     if isinstance(error, JobResultRow):

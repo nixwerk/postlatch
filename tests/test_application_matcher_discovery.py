@@ -37,7 +37,12 @@ def _candidate_fingerprint(candidate: RuleMatch) -> str:
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _record_suggestion(store: LearningStore, target: RoutingRule) -> str:
+def _record_suggestion(
+    store: LearningStore,
+    target: RoutingRule,
+    *,
+    source: str = "discovery",
+) -> str:
     candidate = _candidate()
     record = store.record_discovery_suggestion(
         account_key="account-a",
@@ -51,6 +56,7 @@ def _record_suggestion(store: LearningStore, target: RoutingRule) -> str:
         candidate_confidence=0.98,
         safe_probability=0.99,
         exclusive_probability=0.99,
+        source=source,
         evidence=(
             {
                 "source_folder": "INBOX",
@@ -74,12 +80,13 @@ def _operation(path: Path, store: LearningStore) -> MatcherDiscoveryReviewOperat
     )
 
 
-def test_accepting_discovery_suggestion_writes_current_learned_matcher(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source", ["discovery", "background", "message"])
+def test_accepting_matcher_suggestion_from_each_source(source: str, tmp_path: Path) -> None:
     rules_path = tmp_path / "rules.toml"
     write_routing_rules(RuleSet((_target(),)), rules_path)
     original_rules = rules_path.read_bytes()
     store = LearningStore(tmp_path / "learning.sqlite3")
-    proposal_id = _record_suggestion(store, _target())
+    proposal_id = _record_suggestion(store, _target(), source=source)
     operation = _operation(rules_path, store)
 
     result = operation.accept(proposal_id)
@@ -88,6 +95,7 @@ def test_accepting_discovery_suggestion_writes_current_learned_matcher(tmp_path:
     matcher = result.rules.rules[0].matchers[0]
     assert matcher.match == _candidate()
     assert matcher.origin is MatcherOrigin.LEARNED
+    assert matcher.learned_via == source
     assert matcher.learned_for == result.rules.rules[0].classification_fingerprint(result.rules.default_match_at)
     assert operation.get(proposal_id).status == "accepted"
     cached = store.get(
@@ -99,12 +107,13 @@ def test_accepting_discovery_suggestion_writes_current_learned_matcher(tmp_path:
     assert cached is not None and cached.decision == "accepted"
 
 
-def test_rejecting_discovery_suggestion_suppresses_and_can_be_cleared(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source", ["discovery", "background", "message"])
+def test_rejecting_matcher_suggestion_from_each_source_suppresses_and_clears(source: str, tmp_path: Path) -> None:
     rules_path = tmp_path / "rules.toml"
     write_routing_rules(RuleSet((_target(),)), rules_path)
     original_rules = rules_path.read_bytes()
     store = LearningStore(tmp_path / "learning.sqlite3")
-    proposal_id = _record_suggestion(store, _target())
+    proposal_id = _record_suggestion(store, _target(), source=source)
     operation = _operation(rules_path, store)
 
     rejected = operation.reject(proposal_id)

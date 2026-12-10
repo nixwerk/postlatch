@@ -255,7 +255,7 @@ def _parse_rule_matcher(value: object, label: str) -> RuleMatcher:
     if not isinstance(value, dict):
         raise RoutingConfigError(f"{label} must be a table")
     matcher_fields = set(RuleMatch.__dataclass_fields__)
-    allowed = matcher_fields | {"id", "enabled", "origin", "learned_for"}
+    allowed = matcher_fields | {"id", "enabled", "origin", "learned_for", "learned_via"}
     unknown = set(value) - allowed
     if unknown:
         raise RoutingConfigError(f"unknown key in {label}: {sorted(unknown)[0]}")
@@ -271,9 +271,12 @@ def _parse_rule_matcher(value: object, label: str) -> RuleMatcher:
     learned_for = value.get("learned_for")
     if learned_for is not None and not isinstance(learned_for, str):
         raise RoutingConfigError(f"{label}.learned_for must be a string")
+    learned_via = value.get("learned_via")
+    if learned_via is not None and not isinstance(learned_via, str):
+        raise RoutingConfigError(f"{label}.learned_via must be a string")
     match = _parse_matcher({key: item for key, item in value.items() if key in matcher_fields}, label)
     try:
-        return RuleMatcher(matcher_id, enabled, MatcherOrigin(origin), match, learned_for)
+        return RuleMatcher(matcher_id, enabled, MatcherOrigin(origin), match, learned_for, learned_via)
     except (RoutingModelError, ValueError) as exc:
         raise RoutingConfigError(f"invalid {label}: {exc}") from exc
 
@@ -348,6 +351,8 @@ def render_routing_rules(rules: RuleSet) -> str:
             )
             if matcher.learned_for is not None:
                 lines.append(f"learned_for = {_toml_string(matcher.learned_for)}")
+            if matcher.learned_via is not None:
+                lines.append(f"learned_via = {_toml_string(matcher.learned_via)}")
             lines.extend(f"{key} = {_toml_string(value)}" for key, value in matcher.match.as_dict().items())
     return "\n".join(lines) + "\n"
 
@@ -435,6 +440,7 @@ def _rule_fingerprint_data(
                 "enabled": matcher.enabled,
                 "origin": matcher.origin.value,
                 "learned_for": matcher.learned_for,
+                "learned_via": matcher.learned_via,
                 "match": matcher.match.as_dict(),
             }
             for matcher in matchers

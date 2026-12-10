@@ -155,7 +155,7 @@ def parse_matcher_editor(text: str) -> RuleMatcher:
 def _parse_matcher(value: object) -> RuleMatcher:
     if not isinstance(value, dict):
         raise ValueError("matcher entry must be a table")
-    allowed = {"id", "enabled", "origin", "learned_for", *MATCH_FIELDS}
+    allowed = {"id", "enabled", "origin", "learned_for", "learned_via", *MATCH_FIELDS}
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"Unknown Matcher field: {sorted(unknown)[0]}")
@@ -167,7 +167,14 @@ def _parse_matcher(value: object) -> RuleMatcher:
     conditions = {key: value[key] for key in MATCH_FIELDS if value.get(key)}
     if any(not isinstance(item, str) for item in conditions.values()):
         raise ValueError("Matcher conditions must be strings")
-    return RuleMatcher(matcher_id, enabled, origin, RuleMatch(**conditions), value.get("learned_for"))
+    return RuleMatcher(
+        matcher_id,
+        enabled,
+        origin,
+        RuleMatch(**conditions),
+        value.get("learned_for"),
+        value.get("learned_via"),
+    )
 
 
 def _matcher_lines(matcher: RuleMatcher) -> tuple[str, ...]:
@@ -180,6 +187,8 @@ def _matcher_lines(matcher: RuleMatcher) -> tuple[str, ...]:
     ]
     if matcher.learned_for is not None:
         lines.append(f"learned_for = {json.dumps(matcher.learned_for)}")
+    if matcher.learned_via is not None:
+        lines.append(f"learned_via = {json.dumps(matcher.learned_via)}")
     lines.extend(f"{key} = {json.dumps(value)}" for key, value in matcher.match.as_dict().items())
     return tuple(lines)
 

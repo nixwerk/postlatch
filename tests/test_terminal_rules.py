@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from postlatch.learning_store import DiscoveryEvidenceRecord, DiscoverySuggestionRecord
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_models import (
+    LearningMode,
     MatcherOrigin,
     RoutingPlan,
     RoutingRule,
@@ -29,6 +30,7 @@ from postlatch.terminal.events import (
     RuleMigrationApplyRequest,
     RuleMutationOutcome,
     RuleMutationRequest,
+    RuleSuggestionCountsOutcome,
     RuleTestOutcome,
     RuleTestRequest,
 )
@@ -89,6 +91,7 @@ def _discovery_suggestion(proposal_id: str = "proposal-a") -> DiscoverySuggestio
         account_key="account-hash",
         rule_id="primary",
         target_action="keep",
+        source="discovery",
         classification_fingerprint="classification-fingerprint",
         candidate_fingerprint="candidate-fingerprint",
         candidate={"from_address": "alice@example.org"},
@@ -149,10 +152,12 @@ def test_discovery_suggestion_queue_loads_rule_scoped_records_and_renders_detail
     queue = "".join(text for _style, text in rules_detail_rows(loaded.state, width=100))
     assert "1 pending" in queue and "primary" in queue
     assert "alice@example.org" in queue
+    assert "Matcher suggestions" in queue and "discovery" in queue
 
     detail_state = reduce(loaded.state, "rules.suggestion.select").state
     detail = "".join(text for _style, text in rules_detail_rows(detail_state, width=120))
     assert "Proposal ID: proposal-a" in detail
+    assert "Source: discovery" in detail
     assert "Support: 3 messages · 4 sample matches" in detail
     assert "Quarterly update" in detail
     assert "Monthly update" in detail
@@ -185,6 +190,7 @@ def test_discovery_suggestion_accept_and_reject_are_explicit_review_actions() ->
     assert completed_accept.state.discovery_suggestions == ()
     assert completed_accept.state.rules_view == "suggestions"
     assert completed_accept.state.routing_rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+    assert completed_accept.effects[0].kind == "rules.suggestion-counts"
 
     rejected = reduce(detail_state, "rules.suggestion.reject")
     reject_request = rejected.effects[0].payload
@@ -199,6 +205,7 @@ def test_discovery_suggestion_accept_and_reject_are_explicit_review_actions() ->
     assert completed_reject.state.routing_rules is detail_state.routing_rules
     assert completed_reject.state.discovery_suggestions == ()
     assert completed_reject.state.status == "Suggestion rejected and suppressed."
+    assert completed_reject.effects[0].kind == "rules.suggestion-counts"
 
 
 def test_discovery_example_open_returns_to_the_selected_suggestion() -> None:
@@ -310,6 +317,8 @@ def test_terminal_discovery_review_effect_reads_and_accepts_persisted_suggestion
         Effect("rules.discovery.suggestions", RuleDiscoverySuggestionsRequest("primary"))
     )
     assert isinstance(listed, RuleDiscoverySuggestionsOutcome)
+    counts = runtime._execute_rules_effect(Effect("rules.suggestion-counts", None))
+    assert counts == RuleSuggestionCountsOutcome((("primary", 1),))
     assert listed.suggestions[0].proposal_id == suggestion.proposal_id
 
     accepted = runtime._execute_rules_effect(
@@ -319,6 +328,19 @@ def test_terminal_discovery_review_effect_reads_and_accepts_persisted_suggestion
     assert accepted.rules.rules[0].matchers[0].match == candidate
     assert accepted.rules.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
     assert runtime.session.routing_rules is accepted.rules
+
+    mode_change = runtime._execute_rules_effect(
+        Effect(
+            "rules.mutate",
+            RuleMutationRequest(
+                "rule.learning",
+                target.id,
+                replacement=replace(accepted.rules.rules[0], learning=LearningMode.REVIEW),
+            ),
+        )
+    )
+    assert mode_change.rules.rules[0].learning is LearningMode.REVIEW
+    assert runtime.session.routing_rules is mode_change.rules
 
 
 def test_saved_rules_are_synchronized_with_live_mail_services() -> None:
@@ -374,6 +396,25 @@ match_at = 0.90
     assert request.replacement.id == "new-rule"
     assert saved.state.rule_operation_running
 
+
+
+def test_rule_editor_round_trips_learned_via() -> None:
+    from postlatch.terminal.rule_editor import parse_rule_editor, rule_editor_text
+
+    rule = replace(_rule(), match_at=0.90)
+    matcher = RuleMatcher(
+        "learned-news",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="news@example.org"),
+        learned_for=rule.classification_fingerprint(),
+        learned_via="discovery",
+    )
+
+    assert parse_rule_editor(rule_editor_text(replace(rule, matchers=(matcher,)))) == replace(
+        rule,
+        matchers=(matcher,),
+    )
 
 def test_rule_mutation_result_refreshes_rules_and_invalidates_old_evaluation() -> None:
     old_rules = RuleSet((_rule(),))
@@ -543,7 +584,8 @@ def test_learning_starts_from_opened_message_and_saving_is_explicit() -> None:
     ready = reduce_event(proposal.state, event)
     assert ready.state.rules_view == "learning-preview"
     assert ready.state.learning_preview is preview
-    assert not ready.effects
+    assert len(ready.effects) == 1
+    assert ready.effects[0].kind == "rules.suggestion-counts"
 
     saved = reduce(ready.state, "rules.learning.save")
     assert saved.effects[0].kind == "rules.learn.save"
@@ -642,3 +684,127 @@ def test_rule_removal_confirmation_only_removes_definition() -> None:
     assert isinstance(request, RuleMutationRequest)
     assert request.operation == "rule.remove"
     assert not confirmed.state.action_running
+
+
+
+def test_learning_mode_l_control_shows_descriptions_and_respects_rule_constraints() -> None:
+    state = _rules_state()
+    assert action_for_key("L", state).id == "rules.learning-mode"
+
+    opened = reduce(state, "rules.learning-mode")
+    assert isinstance(opened.state.overlay, MenuOverlay)
+    choices = opened.state.overlay.choices
+    assert choices[0].startswith("Off · do not create or save Matchers")
+    assert choices[1].startswith("Review · queue suggestions for explicit approval")
+    assert "confidence and safety thresholds" in choices[2]
+    assert state.routing_rules.rules[0].learning is LearningMode.REVIEW
+    off = reduce(opened.state, "overlay.select")
+    assert off.effects[0].payload.replacement.learning is LearningMode.OFF
+
+    review_rule = replace(_rule(), learning=LearningMode.OFF)
+    review_menu = reduce(_rules_state(rules=RuleSet((review_rule,))), "rules.learning-mode")
+    review = reduce(reduce(review_menu.state, "overlay.next").state, "overlay.select")
+    assert review.effects[0].payload.replacement.learning is LearningMode.REVIEW
+
+    auto_menu = reduce(reduce(opened.state, "overlay.next").state, "overlay.next")
+    changed = reduce(auto_menu.state, "overlay.select")
+    request = changed.effects[0].payload
+    assert isinstance(request, RuleMutationRequest)
+    assert request.operation == "rule.learning"
+    assert request.replacement.learning is LearningMode.AUTO
+    updated_rules = RuleSet((request.replacement,))
+    saved = reduce_event(
+        changed.state,
+        EffectEvent(
+            "rules.mutate",
+            request,
+            changed.effects[0].token,
+            result=RuleMutationOutcome(updated_rules, request.rule_id, "Learning mode updated."),
+        ),
+    )
+    assert saved.state.routing_rules is updated_rules
+
+    delete_rule = RoutingRule(
+        id="delete-rule",
+        enabled=True,
+        type=RuleType.SEMANTIC,
+        action=RuleAction.DELETE,
+        definition="Classify messages for deletion.",
+    )
+    delete_state = _rules_state(rules=RuleSet((delete_rule,)))
+    constrained = reduce(delete_state, "rules.learning-mode")
+    assert constrained.state.overlay.choices == (
+        "Off · unavailable for DELETE or rules without a JEV fallback",
+    )
+    assert reduce(constrained.state, "overlay.select").effects == ()
+
+    header_rule = RoutingRule(
+        id="header-rule",
+        enabled=True,
+        type=RuleType.HEADER,
+        action=RuleAction.KEEP,
+        matchers=(RuleMatcher("manual", True, MatcherOrigin.MANUAL, RuleMatch(from_address="a@example.org")),),
+        learning=LearningMode.OFF,
+    )
+    header_menu = reduce(_rules_state(rules=RuleSet((header_rule,))), "rules.learning-mode")
+    assert len(header_menu.state.overlay.choices) == 1
+    assert "JEV fallback" in header_menu.state.overlay.choices[0]
+
+
+def test_rules_and_matcher_views_show_learning_counts_provenance_and_stale_explanation() -> None:
+    from postlatch.terminal.components.rules_view import rule_list_rows
+
+    matchers = (
+        RuleMatcher("manual-active", True, MatcherOrigin.MANUAL, RuleMatch(from_address="a@example.org")),
+        RuleMatcher(
+            "learned-stale",
+            True,
+            MatcherOrigin.LEARNED,
+            RuleMatch(subject_prefix="Monthly"),
+            learned_for="sha256:" + "0" * 64,
+            learned_via="background",
+        ),
+        RuleMatcher("manual-disabled", False, MatcherOrigin.MANUAL, RuleMatch(from_address="b@example.org")),
+    )
+    rules = RuleSet((replace(_rule(), matchers=matchers),))
+    state = replace(
+        _rules_state(rules=rules, view="matchers"),
+        matcher_index=1,
+        pending_suggestion_counts=(("primary", 2),),
+    )
+
+    listed = "".join(text for _, text in rule_list_rows(state, width=160, focused=True))
+    assert "1 active / 1 stale" in listed
+    assert "1 learned" in listed
+    assert "2 pending" in listed
+
+    rendered = "".join(text for _, text in rules_detail_rows(state, width=160))
+    assert "3 total" in rendered
+    assert "2 enabled" in rendered
+    assert "1 learned" in rendered
+    assert "1 stale" in rendered
+    assert "2 pending" in rendered
+    assert "Learned via: background" in rendered
+    assert "Rule definition changed. Revalidate this Matcher before relying on it." in rendered
+
+    for key, action in {
+        "e": "rules.matchers.edit",
+        "space": "rules.matchers.toggle",
+        "D": "rules.matchers.remove",
+        "r": "rules.matchers.revalidate",
+        "c": "rules.matchers.convert",
+        "H": "rules.matchers.history",
+        "L": "rules.learning-mode",
+    }.items():
+        assert action_for_key(key, state).id == action
+
+
+def test_pending_suggestion_counts_load_when_opening_rules_workspace() -> None:
+    state = replace(WorkbenchState(), rule_service_available=True)
+    started = reduce(state, "workspace.rules")
+    assert started.effects[0].kind == "rules.suggestion-counts"
+    outcome = RuleSuggestionCountsOutcome((("primary", 3), ("secondary", 1)))
+    event = EffectEvent("rules.suggestion-counts", None, started.effects[0].token, result=outcome)
+
+    loaded = reduce_event(started.state, event)
+    assert loaded.state.pending_suggestion_counts == outcome.counts

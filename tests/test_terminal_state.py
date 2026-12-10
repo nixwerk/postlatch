@@ -6,6 +6,7 @@ from postlatch.terminal.components.editor import editor_prompt
 from postlatch.terminal.effects import EffectEvent
 from postlatch.terminal.reducer import reduce, reduce_event
 from postlatch.terminal.rule_run_form import (
+    DISCOVERY_RUN_MESSAGE_SELECTIONS,
     RULE_RUN_FIELDS,
     RULE_RUN_LIMIT_CHOICES,
     RULE_RUN_MESSAGE_SELECTIONS,
@@ -47,32 +48,44 @@ def test_escape_closes_transient_mode() -> None:
 
 def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() -> None:
     draft = RuleRunDraft(folders=("INBOX",))
+    assert draft.purpose == "route"
     assert draft.limit == 10
     assert draft.sort == "oldest"
     assert draft.message_selection == "continue"
     assert draft.to_request().folders == ("INBOX",)
     assert draft.to_request().message_selection == "continue"
-    assert RULE_RUN_FIELDS == ("folders", "mode", "limit", "sort", "rule_scope", "messages", "submit")
+    assert draft.to_request().purpose == "route"
+    assert RULE_RUN_FIELDS == (
+        "folders",
+        "purpose",
+        "mode",
+        "limit",
+        "sort",
+        "rule_scope",
+        "messages",
+        "submit",
+    )
 
-    limit_draft = draft.move_field(2).cycle_value(1)
+    limit_draft = draft.move_field(3).cycle_value(1)
     assert limit_draft.limit == 50
-    assert draft.move_field(2).cycle_value(-1).limit is None
+    assert draft.move_field(3).cycle_value(-1).limit is None
     assert RULE_RUN_LIMIT_CHOICES == (10, 50, 100, 500, 1000, 5000, 10000, None)
-    assert draft.move_field(2).cycle_value(5).limit == 5000
-    assert draft.move_field(2).cycle_value(6).limit == 10000
+    assert draft.move_field(3).cycle_value(5).limit == 5000
+    assert draft.move_field(3).cycle_value(6).limit == 10000
 
-    sort_draft = draft.move_field(3).cycle_value(1)
+    sort_draft = draft.move_field(4).cycle_value(1)
     assert sort_draft.sort == "newest"
-    scope_draft = draft.move_field(4).cycle_value(1, rule_ids=("invoice", "receipt"))
+    scope_draft = draft.move_field(5).cycle_value(1, rule_ids=("invoice", "receipt"))
     assert scope_draft.rule_scope == "invoice"
 
-    selection_draft = draft.move_field(5)
+    selection_draft = draft.move_field(6)
     for selection in ("pending", "outdated", "errors", "all", "continue"):
         selection_draft = selection_draft.cycle_value(1)
         assert selection_draft.message_selection == selection
     assert RULE_RUN_MESSAGE_SELECTIONS == ("continue", "pending", "outdated", "errors", "all")
+    assert DISCOVERY_RUN_MESSAGE_SELECTIONS == ("continue", "all")
 
-    apply_mode = draft.move_field(1).cycle_value(1)
+    apply_mode = draft.move_field(2).cycle_value(1)
     apply_outdated = apply_mode.move_field(4).cycle_value(2)
     request = apply_outdated.to_request()
     assert request.apply
@@ -84,6 +97,21 @@ def test_rule_run_draft_cycles_constrained_values_and_builds_domain_request() ->
     assert not preview_errors.apply
     assert preview_errors.message_selection == "errors"
 
+    discovery = draft.move_field(1).cycle_value(1)
+    assert discovery.purpose == "discover"
+    assert not discovery.apply
+    assert discovery.message_selection == "continue"
+    assert discovery.to_request().purpose == "discover"
+    assert discovery.to_request().message_selection == "continue"
+    assert discovery.move_field(1).cycle_value(1).apply is False
+    assert discovery.move_field(5).cycle_value(1).message_selection == "all"
+    assert discovery.move_field(2).cycle_value(5).limit == 5000
+    assert discovery.move_field(2).cycle_value(6).limit == 10000
+
+    route_again = discovery.cycle_value(1)
+    assert route_again.purpose == "route"
+    assert not route_again.apply
+    assert route_again.move_field(1).cycle_value(1).apply
 
 def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None:
     draft = RuleRunDraft(folders=("INBOX",), field_index=0).toggle_folder_picker()
@@ -91,7 +119,7 @@ def test_rule_run_draft_folder_picker_and_message_selection_validation() -> None
     draft = draft.move_folder(1, ("INBOX", "Archive"))
     selected = draft.toggle_selected_folder(("INBOX", "Archive"))
     assert selected.folders == ("INBOX", "Archive")
-    assert selected.move_field(-1).field_index == 6
+    assert selected.move_field(-1).field_index == 7
 
     with pytest.raises(ValueError, match="unsupported rule-run message selection"):
         RuleRunDraft(message_selection="invalid")
@@ -119,11 +147,25 @@ def test_rule_run_form_loads_local_history_and_routes_message_selection() -> Non
     assert not loaded.state.overlay.history_loading
 
     focused = loaded.state
-    for _ in range(5):
+    for _ in range(6):
         focused = reduce(focused, "rule-run-form.next-field").state
     selected = reduce(focused, "rule-run-form.next-value")
     assert selected.state.overlay.draft.message_selection == "pending"
     assert selected.effects == ()
+
+
+    purpose_field = reduce(loaded.state, "rule-run-form.next-field")
+    discovery = reduce(purpose_field.state, "rule-run-form.next-value")
+    assert discovery.state.overlay.draft.purpose == "discover"
+    assert not discovery.state.overlay.draft.apply
+    assert discovery.state.overlay.draft.to_request().purpose == "discover"
+    assert discovery.effects[0].kind == "jobs.rule-run.history"
+    assert discovery.effects[0].payload.purpose == "discover"
+    mode_field = reduce(discovery.state, "rule-run-form.next-field")
+    assert not reduce(mode_field.state, "rule-run-form.next-value").state.overlay.draft.apply
+    route = reduce(discovery.state, "rule-run-form.previous-value")
+    mode_field = reduce(route.state, "rule-run-form.next-field")
+    assert reduce(mode_field.state, "rule-run-form.next-value").state.overlay.draft.apply
 
 
 def test_multiline_editor_discard_confirmation_can_cancel_or_discard() -> None:

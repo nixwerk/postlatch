@@ -152,6 +152,7 @@ class MatcherProposal:
             origin=MatcherOrigin.LEARNED,
             match=self.candidate.match,
             learned_for=rule.classification_fingerprint(default_match_at),
+            learned_via="background",
         )
 
 

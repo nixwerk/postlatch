@@ -942,8 +942,9 @@ def _execute_rule_run(
             return
     try:
         settings = load_settings(config)
-        rules = load_routing_rules(routing_rules_path_for_config(config))
-        operation = RuleRunOperation(settings, rules)
+        rules_path = routing_rules_path_for_config(config)
+        rules = load_routing_rules(rules_path)
+        operation = RuleRunOperation(settings, rules, rules_path=rules_path)
         if rule_scope is not None and not any(rule.id == rule_scope for rule in rules.rules):
             raise RoutingConfigError(f"rule not found: {rule_scope}")
         password = ""

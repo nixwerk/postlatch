@@ -6,6 +6,7 @@ from ..config import Settings
 from ..progress_store import (
     MessageCheckSummary,
     MessageResult,
+    ProgressPurpose,
     ProgressRun,
     ProgressStore,
     account_identity_key,
@@ -68,12 +69,13 @@ class ProgressOperation:
         *,
         current_rules_fingerprint: str,
         rule_scope: str | None = None,
+        purpose: ProgressPurpose = "route",
         uidvalidity: int | None = None,
     ) -> MessageCheckSummary:
         return self._store.check_summary(
             account_key=self._account_key,
             source_folder=folder,
             uidvalidity=uidvalidity,
-            scope_key=check_scope_key(rule_scope),
+            scope_key=check_scope_key(rule_scope, purpose=purpose),
             current_rules_fingerprint=current_rules_fingerprint,
         )

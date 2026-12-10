@@ -31,6 +31,9 @@ class MatcherOrigin(str, Enum):
     MIGRATED = "migrated"
 
 
+LearnedVia = Literal["message", "background", "discovery"]
+
+
 class LearningMode(str, Enum):
     OFF = "off"
     REVIEW = "review"
@@ -66,6 +69,7 @@ class RuleMatcher:
     origin: MatcherOrigin
     match: RuleMatch
     learned_for: str | None = None
+    learned_via: LearnedVia | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or RULE_ID_PATTERN.fullmatch(self.id) is None:
@@ -79,11 +83,15 @@ class RuleMatcher:
         object.__setattr__(self, "origin", origin)
         if not isinstance(self.match, RuleMatch):
             raise RoutingModelError("matcher condition must be a RuleMatch")
+        if self.learned_via is not None and (
+            not isinstance(self.learned_via, str) or self.learned_via not in {"message", "background", "discovery"}
+        ):
+            raise RoutingModelError("learned_via must be message, background, or discovery")
         if origin is MatcherOrigin.LEARNED:
             if not isinstance(self.learned_for, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", self.learned_for) is None:
                 raise RoutingModelError("learned matcher requires a sha256 learned_for fingerprint")
-        elif self.learned_for is not None:
-            raise RoutingModelError("only learned matchers may have learned_for")
+        elif self.learned_for is not None or self.learned_via is not None:
+            raise RoutingModelError("only learned matchers may have learned provenance")
 
     def is_stale(self, rule: RoutingRule, default_match_at: float = 0.90) -> bool:
         return self.origin is MatcherOrigin.LEARNED and (

@@ -36,6 +36,7 @@ class LearningRecord:
 
 
 DiscoverySuggestionStatus = Literal["review", "accepted", "suppressed", "stale"]
+MatcherSuggestionSource = Literal["message", "background", "discovery"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +56,7 @@ class DiscoverySuggestionRecord:
     account_key: str
     rule_id: str
     target_action: str
+    source: MatcherSuggestionSource
     classification_fingerprint: str
     candidate_fingerprint: str
     candidate: dict[str, str]
@@ -109,6 +111,7 @@ class LearningStore:
                     account_key TEXT NOT NULL,
                     rule_id TEXT NOT NULL,
                     target_action TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'discovery',
                     classification_fingerprint TEXT NOT NULL,
                     candidate_fingerprint TEXT NOT NULL,
                     candidate_json TEXT NOT NULL,
@@ -125,6 +128,11 @@ class LearningStore:
                     UNIQUE (account_key, rule_id, classification_fingerprint, candidate_fingerprint)
                 )"""
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(matcher_discovery_suggestions)")}
+            if "source" not in columns:
+                connection.execute(
+                    "ALTER TABLE matcher_discovery_suggestions ADD COLUMN source TEXT NOT NULL DEFAULT 'discovery'"
+                )
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS matcher_discovery_evidence (
                     proposal_id TEXT NOT NULL,
@@ -321,6 +329,7 @@ class LearningStore:
         exclusive_probability: float,
         model: str | None = None,
         request_id: str | None = None,
+        source: MatcherSuggestionSource = "discovery",
         evidence: Sequence[dict[str, object]] = (),
     ) -> DiscoverySuggestionRecord:
         _require_text(account_key, "account key")
@@ -328,6 +337,8 @@ class LearningStore:
         _require_text(classification_fingerprint, "classification fingerprint")
         _require_text(candidate_fingerprint, "candidate fingerprint")
         bounded_action = _require_text(target_action, "target action", max_length=32)
+        if source not in {"message", "background", "discovery"}:
+            raise ValueError("invalid Matcher suggestion source")
         if isinstance(support_count, bool) or not isinstance(support_count, int) or support_count < 1:
             raise ValueError("discovery support count must be a positive integer")
         if isinstance(sample_match_count, bool) or not isinstance(sample_match_count, int) or sample_match_count < 0:
@@ -350,15 +361,17 @@ class LearningStore:
         with self._transaction() as connection:
             connection.execute(
                 """INSERT INTO matcher_discovery_suggestions (
-                    proposal_id, account_key, rule_id, target_action, classification_fingerprint, candidate_fingerprint,
-                    candidate_json, support_count, sample_match_count, candidate_confidence, safe_probability,
-                    exclusive_probability, status, model, request_id, created_at, last_seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'review', ?, ?, ?, ?)
+                    proposal_id, account_key, rule_id, target_action, source, classification_fingerprint,
+                    candidate_fingerprint, candidate_json, support_count, sample_match_count, candidate_confidence,
+                    safe_probability, exclusive_probability, status, model, request_id, created_at, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'review', ?, ?, ?, ?)
                 ON CONFLICT(proposal_id) DO UPDATE SET
                     target_action = excluded.target_action,
+                    source = excluded.source,
                     candidate_json = excluded.candidate_json,
-                    support_count = excluded.support_count,
-                    sample_match_count = excluded.sample_match_count,
+                    support_count = MAX(matcher_discovery_suggestions.support_count, excluded.support_count),
+                    sample_match_count = MAX(matcher_discovery_suggestions.sample_match_count,
+                        excluded.sample_match_count),
                     candidate_confidence = excluded.candidate_confidence,
                     safe_probability = excluded.safe_probability,
                     exclusive_probability = excluded.exclusive_probability,
@@ -375,6 +388,7 @@ class LearningStore:
                     account_key,
                     rule_id,
                     bounded_action,
+                    source,
                     classification_fingerprint,
                     candidate_fingerprint,
                     encoded_candidate,
@@ -453,6 +467,24 @@ class LearningStore:
         with self._connection() as connection:
             rows = connection.execute(query, values).fetchall()
             return tuple(_discovery_suggestion_record(connection, row) for row in rows)
+
+
+    def discovery_suggestion_counts(
+        self,
+        *,
+        account_key: str,
+        status: DiscoverySuggestionStatus = "review",
+    ) -> tuple[tuple[str, int], ...]:
+        if status not in {"review", "accepted", "suppressed", "stale"}:
+            raise ValueError("invalid discovery suggestion status")
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT rule_id, COUNT(*) AS suggestion_count "
+                "FROM matcher_discovery_suggestions WHERE account_key = ? AND status = ? "
+                "GROUP BY rule_id ORDER BY rule_id",
+                (account_key, status),
+            ).fetchall()
+        return tuple((str(row["rule_id"]), int(row["suggestion_count"])) for row in rows)
 
     def set_discovery_suggestion_status(
         self,
@@ -560,6 +592,7 @@ def _discovery_suggestion_record(
         safe_probability=row["safe_probability"],
         exclusive_probability=row["exclusive_probability"],
         status=row["status"],
+        source=row["source"],
         model=row["model"],
         request_id=row["request_id"],
         created_at=row["created_at"],

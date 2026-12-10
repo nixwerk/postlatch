@@ -274,6 +274,32 @@ def test_rule_run_form_renders_message_queues_and_local_history() -> None:
     assert "1000 per folder" in multi_rendered
     assert "Up to 1000 unchecked messages per selected folder" in multi_rendered
 
+
+    discovery_draft = replace(
+        overlay.draft,
+        purpose="discover",
+        apply=True,
+        limit=5000,
+        message_selection="pending",
+    )
+    assert not discovery_draft.apply
+    assert discovery_draft.message_selection == "continue"
+    discovery_rendered = "".join(
+        text for _, text in rule_run_form_fragments(replace(overlay, draft=discovery_draft), width=100)
+    )
+    assert "Discover matchers" in discovery_rendered
+    assert "Read-only" in discovery_rendered
+    assert "Continue discovery" in discovery_rendered
+    assert "Scan up to 5000 messages" in discovery_rendered
+    assert "It never moves mail or edits rules." in discovery_rendered
+    assert "Apply" not in discovery_rendered
+    recheck_all = replace(discovery_draft, message_selection="all", limit=10000)
+    recheck_rendered = "".join(
+        text for _, text in rule_run_form_fragments(replace(overlay, draft=recheck_all), width=100)
+    )
+    assert "Recheck all for discovery" in recheck_rendered
+    assert "Scan up to 10000 messages" in recheck_rendered
+
     unlimited = replace(multi_folder, draft=replace(multi_folder.draft, limit=None))
     unlimited_rendered = "".join(text for _, text in rule_run_form_fragments(unlimited, width=100))
     assert "Unlimited per folder" in unlimited_rendered
@@ -320,7 +346,7 @@ def test_rule_run_form_renders_message_queues_and_local_history() -> None:
     assert "folders above" in sliced_picker
     assert "Folder 0" not in sliced_picker
 
-    empty = replace(overlay, draft=replace(overlay.draft, folders=(), field_index=6))
+    empty = replace(overlay, draft=replace(overlay.draft, folders=(), field_index=7))
     empty_rendered = "".join(text for _, text in rule_run_form_fragments(empty, width=80))
     assert "Disabled · select source folders" in empty_rendered
 

@@ -11,8 +11,8 @@ from postlatch.config import ImapSettings, Settings
 from postlatch.learning_store import LearningStore
 from postlatch.mailbox import MailboxItem, MailboxRunMetadata
 from postlatch.message import MailMessage
-from postlatch.processing_engine import ProcessingEngine
-from postlatch.progress_store import MessageCheck, ProgressStore, account_identity_key
+from postlatch.processing_engine import ProcessingEngine, ProcessingStageError
+from postlatch.progress_store import MessageCheck, ProgressStore, account_identity_key, check_scope_key
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_config import load_routing_rules, write_routing_rules
 from postlatch.routing_evaluator import SemanticRoutingEvaluator
@@ -324,6 +324,9 @@ def _history_check(
 
 
 def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkeypatch) -> None:
+
+
+
     _FakeEvaluator.failing_uids = set()
     _FakeEvaluator.matching_uids = {1}
     rules = _rules()
@@ -375,6 +378,112 @@ def test_preview_persists_history_and_pending_apply_reevaluates(tmp_path, monkey
         == "checked"
     )
 
+
+
+
+def test_discovery_check_history_is_isolated_from_routing_queues(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = {1}
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2), writable=False)
+
+    route_first = engine.run(
+        mailbox,
+        apply=False,
+        limit=1,
+        sort_direction="oldest",
+        message_selection="all",
+    )
+    _FakeEvaluator.matching_uids = set()
+    discovery = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        purpose="discover",
+        message_selection="continue",
+    )
+    _FakeEvaluator.matching_uids = {1}
+    route_next = engine.run(mailbox, apply=False, limit=1, sort_direction="oldest")
+    route_pending = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        message_selection="pending",
+    )
+
+    assert tuple(message.uid for message in route_first.messages) == (1,)
+    assert tuple(message.uid for message in discovery.messages) == (1, 2)
+    assert tuple(message.uid for message in route_next.messages) == (2,)
+    assert tuple(message.uid for message in route_pending.messages) == (1,)
+    assert route_first.run.id == route_next.run.id
+    assert discovery.run.id != route_first.run.id
+    assert route_first.run.mode == "full"
+    assert discovery.run.mode == "discovery"
+    route_checks = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key=check_scope_key(None),
+        uids=(1, 2),
+    )
+    discovery_checks = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key=check_scope_key(None, purpose="discover"),
+        uids=(1, 2),
+    )
+    assert set(route_checks) == {1, 2}
+    assert set(discovery_checks) == {1, 2}
+    assert route_checks[1].status == "pending"
+    assert discovery_checks[1].status == "checked"
+    assert mailbox.moved == []
+
+
+
+def test_discovery_history_does_not_hide_routing_outdated_queue(tmp_path, monkeypatch) -> None:
+    _FakeEvaluator.failing_uids = set()
+    _FakeEvaluator.matching_uids = set()
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2), writable=False)
+
+    route_history = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        message_selection="all",
+    )
+    engine.rules = _rules(destination="Archive")
+    discovery = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        purpose="discover",
+        message_selection="continue",
+    )
+    old_route_checks = store.checks_for_uids(
+        account_key=engine.account_key,
+        source_folder="INBOX",
+        uidvalidity=7,
+        scope_key=check_scope_key(None),
+        uids=(1, 2),
+    )
+    outdated = engine.run(
+        mailbox,
+        apply=False,
+        limit=2,
+        sort_direction="oldest",
+        message_selection="outdated",
+    )
+
+    assert route_history.run.rules_fingerprint != discovery.run.rules_fingerprint
+    assert tuple(message.uid for message in discovery.messages) == (1, 2)
+    assert all(check.rules_fingerprint == route_history.run.rules_fingerprint for check in old_route_checks.values())
+    assert tuple(message.uid for message in outdated.messages) == (1, 2)
 
 def test_continue_skips_250_known_uids_and_processes_limit_of_1000_eligible(tmp_path, monkeypatch) -> None:
     _FakeEvaluator.failing_uids = set()
@@ -694,7 +803,7 @@ def test_retry_streams_results_and_stops_safely_between_uids(tmp_path, monkeypat
     assert [message.uid for message in report.messages] == [1]
     assert report.stopped_by_user is True
     assert report.stopped_on_ambiguous_move is False
-    assert report.run.status == "active"
+    assert report.run.status == "stopped"
     assert store.get_result(report.run.id, 2).error_code == "RuntimeError"
 
 
@@ -764,8 +873,9 @@ def test_discovery_persists_review_only_and_never_auto_merges_under_auto_learnin
     jev = _FakeDiscoveryJev(candidate.fingerprint)
     engine, _ = _learning_engine(monkeypatch, tmp_path, rules, jev, rules_path)
 
+    mailbox = _FakeMailbox((1, 2), writable=False)
     report = engine.run(
-        _FakeMailbox((1, 2), writable=False),
+        mailbox,
         apply=False,
         purpose="discover",
         message_selection="all",
@@ -784,6 +894,7 @@ def test_discovery_persists_review_only_and_never_auto_merges_under_auto_learnin
     assert len(report.discovery_proposal_ids) == 1
     assert rules_path.read_bytes() == original_rules
 
+    assert mailbox.moved == []
     store = LearningStore(tmp_path / "learning.sqlite3")
     suggestion = store.get_discovery_suggestion(
         account_key=engine.account_key,
@@ -855,12 +966,54 @@ def test_processing_defers_auto_matcher_merge_until_batch_completion(tmp_path, m
     assert callback_matcher_counts == [0]
     assert len(saved.rules[0].matchers) == 1
     assert saved.rules[0].matchers[0].origin is MatcherOrigin.LEARNED
+    assert saved.rules[0].matchers[0].learned_via == "background"
     assert jev.calls == 1
     assert report.learning_calls == 1
     assert report.new_matchers == 1
     assert report.jev_classifications == 1
     assert report.learning_events[-1].status == "merged"
 
+
+
+@pytest.mark.parametrize("outcome", ["preview", "stopped", "failed"])
+def test_auto_matchers_are_not_persisted_without_a_successful_apply(outcome, tmp_path, monkeypatch) -> None:
+    rules = _learning_rules()
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(rules, rules_path)
+    original_rules = rules_path.read_bytes()
+    engine, _ = _learning_engine(monkeypatch, tmp_path, rules, _FakeLearningJev(), rules_path)
+    mailbox = _FakeMailbox((1, 2), writable=True, destinations=("Invoices",))
+
+    if outcome == "preview":
+        engine.run(mailbox, apply=False, sort_direction="oldest")
+    elif outcome == "stopped":
+        stopped = False
+
+        def stop_after_first(_message, _run) -> None:
+            nonlocal stopped
+            stopped = True
+
+        report = engine.run(
+            mailbox,
+            apply=True,
+            sort_direction="oldest",
+            on_result=stop_after_first,
+            should_stop=lambda: stopped,
+        )
+        assert report.run.status == "stopped"
+    else:
+        def fail_after_first(_message, _run) -> None:
+            raise RuntimeError("stop before apply completion")
+
+        with pytest.raises(ProcessingStageError, match="result_stream"):
+            engine.run(
+                mailbox,
+                apply=True,
+                sort_direction="oldest",
+                on_result=fail_after_first,
+            )
+
+    assert rules_path.read_bytes() == original_rules
 
 def test_learned_matcher_resolves_later_message_without_jev(tmp_path, monkeypatch) -> None:
     class HybridJev(_FakeLearningJev):
@@ -1191,6 +1344,18 @@ def test_recipe_background_learning_respects_off_review_and_auto(
         assert report.learning_calls == expected_calls
         assert report.review_suggestions == expected_reviews
         assert report.new_matchers == expected_new
+        if mode is LearningMode.REVIEW:
+            suggestions = LearningStore(state_path / "learning.sqlite3").discovery_suggestions(
+                account_key=engine.account_key,
+                status="review",
+            )
+            assert len(suggestions) == 1
+            suggestion = suggestions[0]
+            assert suggestion.source == "background"
+            assert suggestion.support_count == 1
+            assert suggestion.candidate == {"from_address": "sender@example.org"}
+            assert suggestion.evidence[0].uidvalidity == 7
+            assert not hasattr(suggestion.evidence[0], "body")
         if mode is LearningMode.AUTO:
             learned = load_routing_rules(rules_path).rules[0].matchers
             assert len(learned) == 1
@@ -1262,3 +1427,142 @@ def test_background_learning_uses_future_scope_competitors(tmp_path, monkeypatch
 
     assert jev.calls == 1
     assert [rule["id"] for rule in jev.states[0]["competing_rules"]] == ["finance"]
+
+
+def test_parse_error_is_reported_without_stopping_later_messages(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(_FakeEvaluator, "failing_uids", set())
+    monkeypatch.setattr(_FakeEvaluator, "matching_uids", {1, 3})
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2, 3), writable=True, destinations=("Invoices",))
+    fetch_items = mailbox.fetch_items
+
+    def fetch_with_parse_error(uids: tuple[int, ...], *, high_watermark_uid: int) -> tuple[MailboxItem, ...]:
+        return tuple(
+            MailboxItem(uid, skip_reason="message could not be parsed", error_code="MessageParseError")
+            if uid == 2
+            else item
+            for uid, item in zip(uids, fetch_items(uids, high_watermark_uid=high_watermark_uid), strict=True)
+        )
+
+    mailbox.fetch_items = fetch_with_parse_error
+    report = engine.run(mailbox, apply=True, limit=3, sort_direction="oldest")
+
+    assert [(item.uid, item.outcome, item.error_code) for item in report.messages] == [
+        (1, "moved", None),
+        (2, "error", "MessageParseError"),
+        (3, "moved", None),
+    ]
+    assert mailbox.moved == [(1, "Invoices"), (3, "Invoices")]
+    assert store.list_runs(account_key=engine.account_key, source_folder="INBOX")[0].error_count == 1
+
+
+
+def test_scan_stage_failures_include_context_and_chained_causes(tmp_path, monkeypatch) -> None:
+    for stage in ("find_next_uids", "checks_for_uids", "fetch_items", "progress_write", "result_stream"):
+        stage_dir = tmp_path / stage
+        stage_dir.mkdir()
+        engine, store = _engine(monkeypatch, stage_dir, _rules())
+        mailbox = _FakeMailbox((1,), writable=True, destinations=("Invoices",))
+
+        def fail(*_args, _stage=stage, **_kwargs):
+            raise ValueError(f"{_stage} underlying failure")
+
+        run_options = {}
+        if stage == "find_next_uids":
+            mailbox.find_next_uids = fail
+        elif stage == "checks_for_uids":
+            store.checks_for_uids = fail
+        elif stage == "fetch_items":
+            mailbox.fetch_items = fail
+        elif stage == "progress_write":
+            store.upsert_check = fail
+        else:
+            run_options["on_result"] = fail
+
+        with pytest.raises(ProcessingStageError) as error:
+            engine.run(mailbox, apply=False, sort_direction="oldest", **run_options)
+
+        assert error.value.stage == stage
+        assert error.value.folder == "INBOX"
+        assert isinstance(error.value.__cause__, ValueError)
+        assert str(error.value.__cause__) == f"{stage} underlying failure"
+
+
+def test_learning_bookkeeping_failure_has_stage_context(tmp_path, monkeypatch) -> None:
+    stage_dir = tmp_path / "learning"
+    stage_dir.mkdir()
+    rules = _learning_rules()
+    engine, _store = _learning_engine(monkeypatch, stage_dir, rules, _FakeLearningJev())
+
+    def fail_learning(**_kwargs):
+        raise ValueError("learning store unavailable")
+
+    engine._learning_store.get = fail_learning
+    with pytest.raises(ProcessingStageError) as error:
+        engine.run(_FakeMailbox((1,), writable=False), apply=False, sort_direction="oldest")
+
+    assert error.value.stage == "learning_bookkeeping"
+    assert error.value.folder == "INBOX"
+    assert error.value.uids == (1,)
+    assert isinstance(error.value.__cause__, ValueError)
+
+
+
+def test_failed_apply_run_resumes_after_last_confirmed_move(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(_FakeEvaluator, "failing_uids", set())
+    monkeypatch.setattr(_FakeEvaluator, "matching_uids", {1, 2})
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2), writable=True, destinations=("Invoices",))
+
+    def fail_stream(_message, _run):
+        raise RuntimeError("result bridge unavailable")
+
+    with pytest.raises(ProcessingStageError) as error:
+        engine.run(
+            mailbox,
+            apply=True,
+            limit=2,
+            sort_direction="oldest",
+            on_result=fail_stream,
+        )
+
+    assert error.value.stage == "result_stream"
+    failed = store.list_runs(account_key=engine.account_key, source_folder="INBOX")[0]
+    assert failed.status == "failed"
+    assert failed.cursor_uid == 1
+    assert failed.moved_count == 1
+    assert mailbox.moved == [(1, "Invoices")]
+
+    resumed = engine.run(mailbox, apply=True, limit=2, sort_direction="oldest")
+    assert resumed.run.id == failed.id
+    assert resumed.run.status == "completed"
+    assert tuple(message.uid for message in resumed.messages) == (2,)
+    assert mailbox.moved == [(1, "Invoices"), (2, "Invoices")]
+
+
+def test_user_stopped_run_is_durable_and_resumable(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(_FakeEvaluator, "failing_uids", set())
+    monkeypatch.setattr(_FakeEvaluator, "matching_uids", {1, 2})
+    engine, store = _engine(monkeypatch, tmp_path, _rules())
+    mailbox = _FakeMailbox((1, 2), writable=True, destinations=("Invoices",))
+    seen: list[int] = []
+
+    report = engine.run(
+        mailbox,
+        apply=True,
+        limit=2,
+        sort_direction="oldest",
+        on_result=lambda message, _run: seen.append(message.uid),
+        should_stop=lambda: len(seen) == 1,
+    )
+
+    assert report.stopped_by_user
+    assert report.run.status == "stopped"
+    assert store.get_run(report.run.id).status == "stopped"
+    assert mailbox.moved == [(1, "Invoices")]
+
+    resumed = engine.run(mailbox, apply=True, limit=2, sort_direction="oldest")
+    assert resumed.run.id == report.run.id
+    assert resumed.run.status == "completed"
+    assert tuple(message.uid for message in resumed.messages) == (2,)
+    assert mailbox.moved == [(1, "Invoices"), (2, "Invoices")]

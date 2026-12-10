@@ -64,6 +64,94 @@ def _connected_state() -> WorkbenchState:
         routing_rules=RuleSet(),
     )
 
+def test_tui_rule_run_uses_the_configured_rules_path_and_refreshes_after_auto_merge(tmp_path, monkeypatch) -> None:
+    from postlatch.application.rule_run import RuleRunRequest
+    from postlatch.routing_config import write_routing_rules
+    from postlatch.routing_rule_service import RoutingRuleService
+    from postlatch.terminal.app import TerminalRuntime
+    from postlatch.terminal.events import RuleRunEffectRequest
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    target = RoutingRule("invoice", True, RuleType.SEMANTIC, destination="Invoices", definition="Invoice notices")
+    original_rules = RuleSet((target,))
+    matcher = RuleMatcher(
+        "learned-invoice",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="billing@example.org"),
+        target.classification_fingerprint(),
+    )
+    refreshed_rules = RuleSet((replace(target, matchers=(matcher,)),))
+    rules_path = tmp_path / "rules.toml"
+    write_routing_rules(original_rules, rules_path)
+    paths = []
+
+    class FakeRuleRunOperation:
+        def __init__(self, _settings, _rules, *, rules_path=None):
+            self.rules_path = rules_path
+            paths.append(rules_path)
+
+        def preflight(self, _request):
+            return SimpleNamespace(destinations=(), folders=())
+
+        def run(self, _request, **_kwargs):
+            write_routing_rules(refreshed_rules, self.rules_path)
+            report = SimpleNamespace(new_matchers=1)
+            return SimpleNamespace(results=(("INBOX", SimpleNamespace(report=report)),), touched_folders=("INBOX",))
+
+    class Receiver:
+        def __init__(self) -> None:
+            self.rules = None
+
+        def set_rules(self, rules) -> None:
+            self.rules = rules
+
+    monkeypatch.setattr("postlatch.application.rule_run.RuleRunOperation", FakeRuleRunOperation)
+    runtime = TerminalRuntime.__new__(TerminalRuntime)
+    runtime._event_loop = object()
+    analysis_service = Receiver()
+    action_service = Receiver()
+    runtime.session = SimpleNamespace(
+        settings=SimpleNamespace(host="imap.example.org", port=993, username="alice"),
+        connected=True,
+        password="secret",
+        routing_rule_service=RoutingRuleService(rules_path),
+        routing_rules=original_rules,
+        analysis_service=analysis_service,
+        action_service=action_service,
+    )
+    preflight_payload = RuleRunEffectRequest("preflight", RuleRunRequest(("INBOX",)), original_rules)
+    execute_payload = RuleRunEffectRequest(
+        "execute",
+        RuleRunRequest(("INBOX",), apply=True),
+        original_rules,
+        job_id="job",
+        cancel_event=threading.Event(),
+    )
+
+    runtime._execute_jobs_effect(Effect("jobs.rule-run.preflight", preflight_payload))
+    outcome = runtime._execute_jobs_effect(Effect("jobs.rule-run.execute", execute_payload))
+
+    assert paths == [rules_path, rules_path]
+    assert outcome.rules == refreshed_rules
+    assert outcome.pending_suggestion_count == 0
+    assert runtime.session.routing_rules is outcome.rules
+    assert analysis_service.rules is outcome.rules
+    assert action_service.rules is outcome.rules
+
+def test_discovery_x_form_preflight_forces_read_only_mode() -> None:
+    opened = reduce(_connected_state(), "mail.rule-run")
+    draft = replace(opened.state.overlay.draft, purpose="discover", apply=True, field_index=7)
+    form_state = replace(opened.state, overlay=replace(opened.state.overlay, draft=draft))
+
+    preflight = reduce(form_state, "rule-run-form.submit")
+    request = preflight.effects[0].payload.request
+    assert request.purpose == "discover"
+    assert request.apply is False
+    assert request.message_selection == "continue"
+    assert preflight.state.status == "Checking read-only Matcher discovery scope…"
+
+
 
 def test_preview_shortcut_preflights_then_creates_a_tracked_job() -> None:
     state = _connected_state()
@@ -104,7 +192,7 @@ def test_apply_rule_run_requires_delete_authorization_then_y_confirmation() -> N
         folders=("INBOX", "Archive"),
         apply=True,
         limit=50,
-        field_index=6,
+        field_index=7,
     )
     form_state = replace(opened.state, overlay=replace(opened.state.overlay, draft=draft))
     submit_action = action_for_key("enter", form_state)
@@ -188,6 +276,157 @@ def test_rule_run_results_retain_source_folder_and_matcher_provenance() -> None:
     assert (row("INBOX", 10).source_folder, row("Archive", 20).source_folder) == ("INBOX", "Archive")
     assert row("INBOX", 10).provenance == "learned"
 
+    learned_row = row("INBOX", 10)
+    assert learned_row.matcher_id == "learned-match"
+    assert learned_row.matcher_condition == "subject=invoice"
+
+    manual_matcher = RuleMatcher(
+        "manual-match",
+        True,
+        MatcherOrigin.MANUAL,
+        RuleMatch(from_address="manual@example.org"),
+    )
+    manual_rule = RoutingRule(
+        id="manual-invoice",
+        enabled=True,
+        type=RuleType.SEMANTIC,
+        action=RuleAction.MOVE,
+        destination="Archive",
+        definition="Invoice messages",
+        matchers=(manual_matcher,),
+    )
+    manual_plan = RoutingPlan(
+        folder="INBOX",
+        uid=12,
+        rule_results=(),
+        winner_rule_id=manual_rule.id,
+        destination="Archive",
+        mode="full",
+        rules_fingerprint="fingerprint",
+        configured_action=RuleAction.MOVE,
+        classification_method=ClassificationMethod.MATCHER,
+        winner_matcher_id=manual_matcher.id,
+    )
+    manual_row = result_row(
+        "INBOX",
+        ProcessedMessage(12, "moved", plan=manual_plan),
+        RuleSet((manual_rule,)),
+    )
+    assert manual_row.matcher_id == "manual-match"
+    assert manual_row.provenance == "manual"
+    assert manual_row.matcher_condition == "from=manual@example.org"
+
+
+
+def test_job_result_details_explain_matcher_origin_condition_and_jev_skip() -> None:
+    for origin in ("manual", "learned"):
+        row = JobResultRow(
+            "INBOX",
+            7,
+            "kept",
+            "invoice",
+            "Matcher",
+            origin,
+            "keep",
+            None,
+            None,
+            False,
+            False,
+            matcher_id="invoice-match",
+            matcher_condition="from=alice@example.org",
+        )
+        job = JobState(
+            "job-id",
+            SimpleNamespace(folders=("INBOX",), apply=False),
+            status="completed",
+        ).with_result_batch((row,))
+        state = replace(
+            initial_state(),
+            workspace=Workspace.JOBS,
+            jobs=(job,),
+            jobs_view="detail",
+            job_follow_tail=False,
+        )
+        rendered = "".join(text for _, text in jobs_rows(state, width=160, height=36))
+        assert f"Matcher: invoice-match ({origin})" in rendered
+        assert "Condition: from=alice@example.org" in rendered
+        assert "JEV: skipped because the deterministic Matcher resolved this message." in rendered
+
+    jev_row = JobResultRow("INBOX", 8, "kept", "invoice", "JEV", "-", "keep", None, None, False, False)
+    jev_job = JobState(
+        "jev-job",
+        SimpleNamespace(folders=("INBOX",), apply=False),
+        status="completed",
+    ).with_result_batch((jev_row,))
+    jev_state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs=(jev_job,),
+        jobs_view="detail",
+        job_follow_tail=False,
+    )
+    jev_rendered = "".join(text for _, text in jobs_rows(jev_state, width=160, height=36))
+    assert "JEV: evaluated because no deterministic Matcher resolved this message." in jev_rendered
+    assert "JEV: skipped" not in jev_rendered
+
+
+def test_job_result_navigation_opens_owning_rule_or_matcher() -> None:
+    matcher = RuleMatcher(
+        "manual-match",
+        True,
+        MatcherOrigin.MANUAL,
+        RuleMatch(from_address="alice@example.org"),
+    )
+    rule = RoutingRule(
+        "invoice",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Invoice messages",
+        matchers=(matcher,),
+    )
+    rules = RuleSet((rule,))
+    matcher_row = JobResultRow(
+        "INBOX",
+        7,
+        "kept",
+        "invoice",
+        "Matcher",
+        "manual",
+        "keep",
+        None,
+        None,
+        False,
+        False,
+        matcher_id="manual-match",
+        matcher_condition="from=alice@example.org",
+    )
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX",), apply=False), row_batches=((matcher_row,),))
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs=(job,),
+        jobs_view="detail",
+        job_follow_tail=False,
+        routing_rules=rules,
+        rule_service_available=True,
+    )
+
+    assert action_for_key("m", state).id == "jobs.matcher"
+    matcher_view = reduce(state, "jobs.matcher", 10).state
+    assert matcher_view.workspace is Workspace.RULES
+    assert matcher_view.rules_view == "matchers"
+    assert matcher_view.rule_index == 0
+    assert matcher_view.matcher_index == 0
+
+    jev_result = replace(matcher_row, method="JEV", matcher_id=None)
+    owner_job = replace(job, row_batches=((jev_result,),))
+    owner_state = replace(state, jobs=(owner_job,))
+    assert action_for_key("o", owner_state).id == "jobs.owner"
+    rule_view = reduce(owner_state, "jobs.owner", 10).state
+    assert rule_view.workspace is Workspace.RULES
+    assert rule_view.rules_view == "detail"
+    assert rule_view.rule_index == 0
 
 def test_live_progress_batches_update_counters_and_keep_each_source_folder() -> None:
     request = SimpleNamespace(folders=("INBOX", "Archive"), apply=False)
@@ -351,6 +590,21 @@ def test_job_detail_separates_current_counters_from_saved_run_totals() -> None:
     assert "2889 scanned / max 1000" not in rendered
 
 
+
+
+def test_failed_saved_run_summary_is_marked_resumable() -> None:
+    durable = SimpleNamespace(status="failed", scanned_count=1423, match_count=1410, moved_count=1410, error_count=0)
+    job = JobState("job-id", SimpleNamespace(folders=("INBOX.Junk",), apply=True), progress=(("INBOX.Junk", durable),))
+    state = replace(
+        initial_state(),
+        workspace=Workspace.JOBS,
+        jobs_view="detail",
+        jobs=(job,),
+    )
+
+    rendered = "".join(text for _style, text in jobs_rows(state, width=120, height=30))
+    assert "Saved run · INBOX.Junk: failed · resumable · scanned total 1423" in rendered
+
 def test_live_job_retention_is_bounded_and_reported() -> None:
     rows = tuple(
         JobResultRow("INBOX", uid, "no_match", None, "JEV", "-", "keep", None, None, False, False)
@@ -478,6 +732,33 @@ def test_rule_run_execution_failure_retains_apply_reconciliation_warning() -> No
     assert "previously confirmed actions may already have completed" in failed.error_detail.lower()
 
 
+
+
+def test_rule_run_failure_details_include_safe_cause_and_last_durable_progress() -> None:
+    request = SimpleNamespace(folders=("INBOX.Junk",), apply=True)
+    progress = SimpleNamespace(cursor_uid=15975, scanned_count=1423, updated_at="2026-12-10T12:00:00+00:00")
+    job = JobState("job-id", request, processed_count=1423, progress=(("INBOX.Junk", progress),))
+    state = replace(initial_state(), jobs=(job,), workspace=Workspace.JOBS, jobs_view="detail")
+    payload = RuleRunEffectRequest("request-id", request, RuleSet(), job_id=job.id)
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        payload,
+        RequestToken(session_generation=state.session_generation),
+        error_type="ValueError",
+        error_message="FETCH response UID does not match its UID key.",
+    )
+
+    failed = reduce_event(state, event)
+    assert "FETCH response UID does not match its UID key." in failed.state.jobs[0].error_detail
+    assert (
+        "Last durable progress: INBOX.Junk · 1423 processed · cursor UID 15975."
+        in failed.state.jobs[0].error_detail
+    )
+    assert "Previously confirmed actions may already have completed." in failed.state.jobs[0].error_detail
+    rendered = "".join(text for _style, text in jobs_rows(failed.state, width=120, height=30))
+    assert "FETCH response UID does not match its UID key." in rendered
+    assert "cursor UID 15975" in rendered
+
 def test_rule_run_completion_reports_message_selection_statistics() -> None:
     report = SimpleNamespace(
         run=object(),
@@ -504,6 +785,44 @@ def test_rule_run_completion_reports_message_selection_statistics() -> None:
     assert completed.effects == ()
 
 
+
+def test_auto_merge_execution_outcome_replaces_workbench_rules() -> None:
+    target = RoutingRule("invoice", True, RuleType.SEMANTIC, destination="Invoices", definition="Invoice notices")
+    matcher = RuleMatcher(
+        "learned-invoice",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="billing@example.org"),
+        target.classification_fingerprint(),
+    )
+    refreshed_rules = RuleSet((replace(target, matchers=(matcher,)),))
+    report = SimpleNamespace(
+        run=object(),
+        stopped_on_ambiguous_move=False,
+        stopped_by_user=False,
+        processed_count=1,
+        discovered_count=1,
+        skipped_history_count=0,
+    )
+    result = SimpleNamespace(results=(("INBOX", SimpleNamespace(report=report)),), touched_folders=())
+    request = SimpleNamespace(folders=("INBOX",), apply=True, purpose="route")
+    job = JobState("job-id", request, status="running")
+    state = replace(_connected_state(), routing_rules=RuleSet(), jobs=(job,))
+    event = EffectEvent(
+        "jobs.rule-run.execute",
+        None,
+        RequestToken(session_generation=state.session_generation),
+        result=RuleRunExecutionOutcome("job-id", result, refreshed_rules),
+    )
+
+    completed = reduce_event(state, event)
+
+    assert completed.state.routing_rules is refreshed_rules
+    assert completed.state.routing_rules.rules[0].matchers[0].match == matcher.match
+    assert completed.state.rules_generation == state.rules_generation + 1
+    next_run = reduce(completed.state, "mail.preview-rules")
+    assert next_run.effects[0].payload.rules is refreshed_rules
+
 def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
     request = SimpleNamespace(
         folders=("INBOX",),
@@ -520,6 +839,11 @@ def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
         processed_count=6,
         discovered_count=8,
         skipped_history_count=2,
+        learning_calls=5,
+        new_matchers=2,
+        review_suggestions=3,
+        rejected_candidates=1,
+        deferred_learning=1,
         discovery_candidate_groups=4,
         discovery_repeated_groups=3,
         discovery_conflicts=1,
@@ -549,7 +873,7 @@ def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
         "jobs.rule-run.execute",
         None,
         RequestToken(session_generation=state.session_generation),
-        result=RuleRunExecutionOutcome(job.id, result),
+        result=RuleRunExecutionOutcome(job.id, result, pending_suggestion_count=7),
     )
 
     completed = reduce_event(state, event)
@@ -559,6 +883,14 @@ def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
     assert job_state.jev_classification_count == 1
     assert job_state.matcher_classification_count == 1
     assert job_state.no_match_count == 1
+    assert job_state.jev_avoided_count == 1
+    assert job_state.discovery_observations == 8
+    assert job_state.learning_calls == 5
+    assert job_state.auto_matchers_saved == 2
+    assert job_state.review_suggestions == 3
+    assert job_state.rejected_candidates == 1
+    assert job_state.deferred_learning == 1
+    assert job_state.pending_suggestion_count == 7
     assert job_state.discovery_repeated_groups == 3
     assert job_state.discovery_conflicts == 1
     assert job_state.discovery_checks == 2
@@ -569,6 +901,10 @@ def test_discovery_completion_stores_and_renders_job_telemetry() -> None:
     detail = "".join(text for _style, text in jobs_rows(completed.state, width=120, height=30))
     assert "Mode: DISCOVER" in detail
     assert "Classification: 1 JEV · 1 Matcher · 1 no match" in detail
+    assert "1 JEV avoided" in detail
+    assert "Learning: 5 calls · 2 auto saved · 3 review queued · 1 rejected · 1 deferred" in detail
+    assert "Pending Matcher suggestions: 7" in detail
+    assert "8 observed · 4 candidate groups" in detail
     assert "2 JEV checks · 2 suggestions · 1 deferred · 1 conflicts" in detail
     assert report.discovery_proposal_ids[0][:16] in detail
     listing = "".join(text for _style, text in jobs_rows(replace(completed.state, jobs_view="list"), width=120))

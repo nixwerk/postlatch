@@ -163,9 +163,11 @@ def test_rule_apply_passes_explicit_delete_authorization(tmp_path: Path, monkeyp
     _write_config(config)
     monkeypatch.setattr(cli, "_resolve_password", lambda _imap: "secret")
     authorizations: list[bool] = []
+    rules_paths: list[Path | None] = []
 
     class FakeRuleRunOperation:
-        def __init__(self, _settings, _rules):
+        def __init__(self, _settings, _rules, *, rules_path=None):
+            rules_paths.append(rules_path)
             pass
 
         def preflight(self, request):
@@ -194,6 +196,7 @@ def test_rule_apply_passes_explicit_delete_authorization(tmp_path: Path, monkeyp
     assert without_authorization.exit_code == 0, without_authorization.output
     assert with_authorization.exit_code == 0, with_authorization.output
     assert authorizations == [False, True]
+    assert rules_paths == [routing_rules_path_for_config(config)] * 2
     assert "Classification telemetry:" in without_authorization.output
 
 

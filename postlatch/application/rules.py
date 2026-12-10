@@ -96,6 +96,9 @@ class RuleLearningOperation:
         target_rule_id: str,
         existing_rules: RoutingRuleSet,
         jev_factory: Callable[[], Any] | None = None,
+        account_key: str | None = None,
+        uidvalidity: int | None = None,
+        learning_store: LearningStore | None = None,
     ) -> RuleLearningPreview:
         target_index = next(
             (index for index, rule in enumerate(existing_rules.rules) if rule.id == target_rule_id),
@@ -130,7 +133,7 @@ class RuleLearningOperation:
                     status = "conflict"
                     conflict_rule_id = earlier.id
                     break
-        return RuleLearningPreview(
+        preview = RuleLearningPreview(
             target_rule_id=target_rule_id,
             base_rules_fingerprint=rules_content_fingerprint(existing_rules),
             source_folder=folder,
@@ -147,6 +150,44 @@ class RuleLearningOperation:
             model=proposal.model,
             request_id=proposal.request_id,
         )
+        if (
+            status == "review"
+            and proposal.candidate is not None
+            and account_key is not None
+            and uidvalidity is not None
+        ):
+            assert proposal.candidate_confidence is not None
+            assert proposal.safe_probability is not None
+            assert proposal.exclusive_probability is not None
+            store = learning_store or LearningStore()
+            store.record_discovery_suggestion(
+                account_key=account_key,
+                rule_id=target.id,
+                target_action=target.action.value,
+                classification_fingerprint=target.classification_fingerprint(existing_rules.default_match_at),
+                candidate_fingerprint=proposal.candidate.fingerprint,
+                candidate=proposal.candidate.match.as_dict(),
+                support_count=1,
+                sample_match_count=1,
+                candidate_confidence=proposal.candidate_confidence,
+                safe_probability=proposal.safe_probability,
+                exclusive_probability=proposal.exclusive_probability,
+                model=proposal.model,
+                request_id=proposal.request_id,
+                source="message",
+                evidence=(
+                    {
+                        "source_folder": folder,
+                        "uidvalidity": uidvalidity,
+                        "uid": message.uid,
+                        "jev_rule_id": target.id,
+                        "semantic_confidence": proposal.semantic_fit,
+                        "from_address": message.from_address or "",
+                        "subject": message.subject,
+                    },
+                ),
+            )
+        return preview
 
     def save(
         self,
@@ -168,6 +209,7 @@ class RuleLearningOperation:
             preview.proposed_matcher,
             source_folder=preview.source_folder,
             expected_rules_fingerprint=preview.base_rules_fingerprint,
+            learned_via="message",
         )
 
 
@@ -309,6 +351,10 @@ class MatcherDiscoveryReviewOperation:
             limit=limit,
         )
 
+    def pending_counts(self) -> tuple[tuple[str, int], ...]:
+        return self.learning_store.discovery_suggestion_counts(account_key=self.account_key)
+
+
     def get(self, proposal_id: str) -> DiscoverySuggestionRecord | None:
         return self.learning_store.get_discovery_suggestion(
             account_key=self.account_key,
@@ -373,6 +419,7 @@ class MatcherDiscoveryReviewOperation:
                 candidate,
                 source_folder=source_folder,
                 expected_rules_fingerprint=rules_content_fingerprint(rules),
+                learned_via=suggestion.source,
             )
         except RoutingConfigError as exc:
             self._mark_stale(suggestion, f"rules changed or conflict appeared during acceptance: {exc}")

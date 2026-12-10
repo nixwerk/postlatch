@@ -1,6 +1,6 @@
 import asyncio
 
-from postlatch.terminal.effects import Effect, EffectRunner
+from postlatch.terminal.effects import Effect, EffectRunner, safe_exception_message
 
 
 def test_mailbox_mutations_and_session_operations_are_serialized() -> None:
@@ -38,3 +38,36 @@ def test_config_push_and_pull_share_a_lane() -> None:
     from postlatch.terminal.effects import _lane
 
     assert _lane("config.ledger.push") == _lane("config.ledger.pull.apply") == _lane("system.reload")
+
+
+
+def test_effect_runner_preserves_safe_exception_details() -> None:
+    async def execute(_effect: Effect) -> None:
+        cause = ValueError("UID response mismatch, token=hidden-token")
+        raise RuntimeError("FETCH failed\r\npassword='hidden-password'\x1b[31m") from cause
+
+    async def scenario() -> None:
+        events = []
+        runner = EffectRunner(execute, events.append)
+        runner.start(Effect("jobs.rule-run.execute"))
+        await runner.close()
+        assert len(events) == 1
+        event = events[0]
+        assert event.error_type == "RuntimeError"
+        assert event.error_message is not None
+        assert "FETCH failed" in event.error_message
+        assert "caused by ValueError: UID response mismatch, token=[redacted]" in event.error_message
+        assert "hidden-password" not in event.error_message
+        assert "hidden-token" not in event.error_message
+        assert "\r" not in event.error_message
+        assert "\x1b" not in event.error_message
+
+    asyncio.run(scenario())
+
+
+def test_safe_exception_message_is_bounded_and_redacts_authentication_values() -> None:
+    message = safe_exception_message(RuntimeError("Authorization: Bearer bearer-secret " + "x" * 1000))
+
+    assert len(message) == 800
+    assert "bearer-secret" not in message
+    assert "Authorization: [redacted]" in message

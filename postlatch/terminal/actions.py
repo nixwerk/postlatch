@@ -77,6 +77,24 @@ ACTION_SPECS = (
         views=frozenset({"detail", "errors"}),
     ),
     ActionSpec(
+        "jobs.owner",
+        ("o",),
+        "Open owning Rule for visible result",
+        "Jobs",
+        Workspace.JOBS,
+        priority=10,
+        views=frozenset({"detail"}),
+    ),
+    ActionSpec(
+        "jobs.matcher",
+        ("m",),
+        "Open winning Matcher for visible result",
+        "Jobs",
+        Workspace.JOBS,
+        priority=10,
+        views=frozenset({"detail"}),
+    ),
+    ActionSpec(
         "jobs.page.next",
         ("pagedown", "]"),
         "Next saved result page",
@@ -371,6 +389,15 @@ ACTION_SPECS = (
         Workspace.RULES,
         priority=10,
         views=frozenset({"list"}),
+    ),
+    ActionSpec(
+        "rules.learning-mode",
+        ("L",),
+        "Set Rule learning mode",
+        "Rules",
+        Workspace.RULES,
+        priority=10,
+        views=frozenset({"list", "detail", "matchers"}),
     ),
     ActionSpec(
         "rules.discovery-suggestions",
@@ -1188,7 +1215,7 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
                 return _ACTION_BY_ID["rule-run-form.open-folders"]
             if draft.field_index == len(RULE_RUN_FIELDS) - 1:
                 return _ACTION_BY_ID["rule-run-form.submit"]
-            action_id = "rule-run-form.toggle" if draft.field_index in {1, 5} else "rule-run-form.next-value"
+            action_id = "rule-run-form.toggle" if draft.field_index in {1, 2, 6} else "rule-run-form.next-value"
             return _ACTION_BY_ID[action_id]
         return next(
             (spec for spec in ACTION_SPECS if spec.id.startswith("rule-run-form.") and key in spec.keys),

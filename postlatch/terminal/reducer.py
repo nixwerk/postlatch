@@ -11,6 +11,7 @@ from ..progress_store import MessageCheckSummary
 from ..routing_actions import RuleAction
 from ..routing_config import render_routing_rules, rules_content_fingerprint
 from ..routing_models import (
+    LearningMode,
     MatcherOrigin,
     RoutingAction,
     RoutingPlan,
@@ -54,6 +55,7 @@ from .events import (
     RuleRunEffectRequest,
     RuleRunExecutionOutcome,
     RuleRunPreflightOutcome,
+    RuleSuggestionCountsOutcome,
     RuleTestOutcome,
     RuleTestRequest,
 )
@@ -67,9 +69,11 @@ from .folder_form import (
 from .jobs import (
     JOB_LIVE_VISIBLE_ROWS,
     PROGRESS_RESULT_PAGE_SIZE,
+    JobResultRow,
     JobState,
     job_items,
     selected_job_item,
+    selected_job_result,
     timestamp_now,
 )
 from .rule_editor import matcher_editor_text, parse_matcher_editor, parse_rule_editor, rule_editor_text
@@ -359,7 +363,11 @@ def reduce(state: WorkbenchState, action_id: str, value: object = None) -> Trans
         )
         return Transition(next_state, (Effect("jobs.progress.load", None, _token(next_state)),))
     if action_id in _WORKSPACES:
-        return Transition(replace(state, workspace=_WORKSPACES[action_id], mode=UiMode.NORMAL, overlay=None))
+        next_state = replace(state, workspace=_WORKSPACES[action_id], mode=UiMode.NORMAL, overlay=None)
+        if _WORKSPACES[action_id] is Workspace.RULES and next_state.rule_service_available:
+            effect = Effect("rules.suggestion-counts", None, _token(next_state))
+            return Transition(next_state, (effect,))
+        return Transition(next_state)
     if action_id == "global.quit":
         return Transition(replace(state, quitting=True))
     if action_id == "global.help":
@@ -1038,7 +1046,7 @@ def _reduce_rule_run_form(state: WorkbenchState, action_id: str) -> Transition:
             draft = draft.toggle_selected_folder(overlay.available_folders)
         elif draft.field_index == 0:
             draft = draft.toggle_folder_picker()
-        elif draft.field_index in {1, 5}:
+        elif draft.field_index in {1, 2, 6}:
             draft = draft.cycle_value(1, rule_ids=overlay.available_rules)
     elif action_id == "rule-run-form.first":
         draft = replace(draft, folder_index=0) if draft.folder_picker_open else replace(draft, field_index=0)
@@ -1313,7 +1321,11 @@ def _begin_rule_run(state: WorkbenchState, request: object) -> Transition:
         rule_run_preflight_running=True,
         pending_rule_run=payload,
         pending_rule_run_id=payload.request_id,
-        status="Checking rule-run scope and read-only mailbox preflight…",
+        status=(
+            "Checking read-only Matcher discovery scope…"
+            if getattr(request, "purpose", "route") == "discover"
+            else "Checking rule-run scope and read-only mailbox preflight…"
+        ),
     )
     return Transition(next_state, (Effect("jobs.rule-run.preflight", payload, _token(next_state)),))
 
@@ -1328,6 +1340,7 @@ def _rule_run_history_request(
         folders=draft.folders,
         rule_scope=draft.rule_scope,
         current_rules_fingerprint=rules_content_fingerprint(state.routing_rules),
+        purpose=draft.purpose,
     )
 
 
@@ -1370,7 +1383,13 @@ def _start_rule_job(state: WorkbenchState, payload: RuleRunEffectRequest) -> Tra
         rule_run_preflight_running=False,
         pending_rule_run=None,
         pending_rule_run_id=None,
-        status=("Applying rules" if getattr(payload.request, "apply", False) else "Previewing rules")
+        status=(
+            "Discovering Matchers"
+            if getattr(payload.request, "purpose", "route") == "discover"
+            else "Applying rules"
+            if getattr(payload.request, "apply", False)
+            else "Previewing rules"
+        )
         + f" across {len(getattr(payload.request, 'folders', ()))} folder(s)…",
     )
     return Transition(next_state, (Effect("jobs.rule-run.execute", job_payload, _token(next_state)),))
@@ -1914,6 +1933,43 @@ def _reduce_jobs(state: WorkbenchState, action_id: str, value: object = None) ->
         if target == offset:
             return Transition(state)
         return _load_saved_progress_page(state, target, errors=errors)
+    if action_id in {"jobs.owner", "jobs.matcher"}:
+        result = selected_job_result(state, max(int(value or JOB_LIVE_VISIBLE_ROWS), 1))
+        if result is None:
+            return Transition(replace(state, status="No visible result is available to navigate from."))
+        rule_id = result.rule_id if isinstance(result, JobResultRow) else getattr(result, "winner_rule_id", None)
+        if action_id == "jobs.matcher":
+            if not isinstance(result, JobResultRow) or result.method != "Matcher" or not result.matcher_id:
+                return Transition(replace(state, status="The visible result has no retained Matcher identity."))
+        if not state.rule_service_available:
+            return Transition(replace(state, status="Load a valid local configuration before opening Rules."))
+        rule_index = next((index for index, rule in enumerate(state.routing_rules.rules) if rule.id == rule_id), None)
+        if rule_index is None:
+            return Transition(replace(state, status=f"Winning Rule {rule_id or '-'} is not in the current RuleSet."))
+        rule = state.routing_rules.rules[rule_index]
+        matcher_index = None
+        if action_id == "jobs.matcher":
+            matcher_index = next(
+                (index for index, matcher in enumerate(rule.matchers) if matcher.id == result.matcher_id),
+                None,
+            )
+            if matcher_index is None:
+                return Transition(replace(state, status=f"Matcher {result.matcher_id} is no longer in Rule {rule.id}."))
+        next_state = replace(
+            state,
+            workspace=Workspace.RULES,
+            rules_view="matchers" if matcher_index is not None else "detail",
+            rules_panel="detail",
+            rule_index=rule_index,
+            matcher_index=matcher_index or 0,
+            rules_scroll=0,
+            status=(
+                f"Opened Matcher {result.matcher_id} in Rule {rule.id}."
+                if matcher_index is not None
+                else f"Opened Rule {rule.id} from the Job result."
+            ),
+        )
+        return Transition(next_state)
     if action_id == "jobs.follow":
         item = _selected_jobs_item(state)
         if not isinstance(item, JobState):
@@ -2263,6 +2319,33 @@ def _select_menu(state: WorkbenchState) -> Transition:
                 rules_scroll=0,
             )
         )
+    if state.overlay.kind == "rules.learning-mode":
+        rule = _selected_rule(state)
+        if rule is None:
+            return Transition(
+                replace(
+                    state,
+                    mode=UiMode.NORMAL,
+                    overlay=None,
+                    status="Select a Rule before changing its learning mode.",
+                )
+            )
+        mode = LearningMode(choice.split(" ·", 1)[0].lower())
+        if rule.learning is mode:
+            return Transition(
+                replace(
+                    state,
+                    mode=UiMode.NORMAL,
+                    overlay=None,
+                    status=f"{rule.id} learning is already {mode.value}.",
+                )
+            )
+        updated_rule = replace(rule, learning=mode)
+        return _start_rule_mutation(
+            state,
+            RuleMutationRequest("rule.learning", rule.id, replacement=updated_rule),
+            f"Setting {rule.id} learning to {mode.value}…",
+        )
     if state.overlay.kind == "rules.learning-target":
         detail = state.opened_detail
         ref = state.opened_message
@@ -2332,7 +2415,7 @@ def _load_discovery_suggestions(state: WorkbenchState, *, rule_id: str | None) -
         discovery_suggestion_index=0,
         discovery_example_index=0,
         rule_operation_running=True,
-        status="Loading pending Matcher discovery suggestions…",
+        status="Loading pending Matcher suggestions…",
     )
     return Transition(next_state, (Effect("rules.discovery.suggestions", request, _token(next_state)),))
 
@@ -2364,7 +2447,7 @@ def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Trans
     if action_id == "rules.discovery-suggestions-for-rule":
         rule = _selected_rule(state)
         if rule is None:
-            return Transition(replace(state, status="Select a Rule before reviewing its discovery suggestions."))
+            return Transition(replace(state, status="Select a Rule before reviewing its Matcher suggestions."))
         return _load_discovery_suggestions(state, rule_id=rule.id)
     if action_id == "rules.suggestion.select":
         if _selected_discovery_suggestion(state) is None:
@@ -2457,6 +2540,19 @@ def _reduce_rules(state: WorkbenchState, action_id: str, value: object) -> Trans
             return _create_rule_from_recipe(state)
         if state.rules_view == "list":
             return Transition(replace(state, rules_view="detail"))
+    if action_id == "rules.learning-mode":
+        rule = _selected_rule(state)
+        if rule is None:
+            return Transition(replace(state, status="Select a Rule before changing its learning mode."))
+        choices = (
+            "Off · do not create or save Matchers",
+            "Review · queue suggestions for explicit approval",
+            "Auto · save only proposals meeting configured confidence and safety thresholds",
+        )
+        if not rule_supports_learning(rule):
+            choices = ("Off · unavailable for DELETE or rules without a JEV fallback",)
+        overlay = MenuOverlay("rules.learning-mode", f"Learning mode for {rule.id}", choices)
+        return Transition(replace(state, mode=UiMode.MENU, overlay=overlay, status=""))
     if action_id == "rules.toggle":
         rule = _selected_rule(state)
         if rule is None:
@@ -2941,6 +3037,11 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 status=f"{label} ({event.error_type}).",
             )
         )
+    if event.kind == "rules.suggestion-counts":
+        outcome = event.result
+        if not isinstance(outcome, RuleSuggestionCountsOutcome):
+            return Transition(state)
+        return Transition(replace(state, pending_suggestion_counts=outcome.counts))
     if event.kind == "rules.mutate":
         outcome = event.result
         if not isinstance(outcome, RuleMutationOutcome):
@@ -2960,30 +3061,30 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             min(state.rule_index, max(len(rules.rules) - 1, 0)),
         )
         matcher_operation = operation.startswith("matcher.")
-        return Transition(
-            replace(
-                state,
-                routing_rules=rules,
-                rules_scroll=0,
-                rules_error=None,
-                rules_generation=state.rules_generation + 1,
-                rule_index=selected_index,
-                rules_view="matchers" if matcher_operation else "list",
-                rule_operation_running=False,
-                rule_test_running=False,
-                rule_test_plan=None,
-                evaluation_ref=None,
-                evaluation=None,
-                evaluation_origins=(),
-                evaluation_running=False,
-                evaluation_read_only=False,
-                evaluation_generation=state.evaluation_generation + 1,
-                learning_preview=None,
-                learning_preview_ref=None,
-                migration_preview=None,
-                status=outcome.detail,
-            )
+        next_state = replace(
+            state,
+            routing_rules=rules,
+            rules_scroll=0,
+            rules_error=None,
+            rules_generation=state.rules_generation + 1,
+            rule_index=selected_index,
+            rules_view="matchers" if matcher_operation else "list",
+            rule_operation_running=False,
+            rule_test_running=False,
+            rule_test_plan=None,
+            evaluation_ref=None,
+            evaluation=None,
+            evaluation_origins=(),
+            evaluation_running=False,
+            evaluation_read_only=False,
+            evaluation_generation=state.evaluation_generation + 1,
+            learning_preview=None,
+            learning_preview_ref=None,
+            migration_preview=None,
+            status=outcome.detail,
         )
+        effect = Effect("rules.suggestion-counts", None, _token(next_state))
+        return Transition(next_state, (effect,))
     if event.kind == "rules.migration.preview":
         outcome = event.result
         if not isinstance(outcome, RuleMigrationOutcome):
@@ -3066,17 +3167,17 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                     status="Learning returned an invalid result.",
                 )
             )
-        return Transition(
-            replace(
-                state,
-                learning_preview=outcome.preview,
-                rules_scroll=0,
-                learning_preview_ref=outcome.ref,
-                rule_operation_running=False,
-                rules_view="learning-preview",
-                status="Learning proposal ready. Review it and save explicitly. No mail was routed.",
-            )
+        next_state = replace(
+            state,
+            learning_preview=outcome.preview,
+            rules_scroll=0,
+            learning_preview_ref=outcome.ref,
+            rule_operation_running=False,
+            rules_view="learning-preview",
+            status="Learning proposal ready. Review it and save explicitly. No mail was routed.",
         )
+        effect = Effect("rules.suggestion-counts", None, _token(next_state))
+        return Transition(next_state, (effect,))
     if event.kind == "rules.learn.save":
         outcome = event.result
         if not isinstance(outcome, RuleLearningSaveOutcome):
@@ -3119,7 +3220,7 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 replace(
                     state,
                     rule_operation_running=False,
-                    status="Matcher discovery suggestions returned an invalid result.",
+                    status="Matcher suggestions returned an invalid result.",
                 )
             )
         return Transition(
@@ -3162,25 +3263,25 @@ def reduce_event(state: WorkbenchState, event: EffectEvent) -> Transition:
                 (index for index, rule in enumerate(changed_rules.rules) if rule.id == suggestion.rule_id),
                 selected_index,
             )
-        return Transition(
-            replace(
-                state,
-                routing_rules=changed_rules if changed_rules is not None else state.routing_rules,
-                rules_generation=state.rules_generation + (changed_rules is not None),
-                rules_scroll=0,
-                rule_index=selected_index,
-                rules_view="suggestions",
-                discovery_suggestions=remaining,
-                discovery_suggestion_index=min(state.discovery_suggestion_index, max(len(remaining) - 1, 0)),
-                discovery_example_index=0,
-                rule_operation_running=False,
-                evaluation_ref=None if changed_rules is not None else state.evaluation_ref,
-                evaluation=None if changed_rules is not None else state.evaluation,
-                evaluation_origins=() if changed_rules is not None else state.evaluation_origins,
-                evaluation_generation=state.evaluation_generation + (changed_rules is not None),
-                status=outcome.detail,
-            )
+        next_state = replace(
+            state,
+            routing_rules=changed_rules if changed_rules is not None else state.routing_rules,
+            rules_generation=state.rules_generation + (changed_rules is not None),
+            rules_scroll=0,
+            rule_index=selected_index,
+            rules_view="suggestions",
+            discovery_suggestions=remaining,
+            discovery_suggestion_index=min(state.discovery_suggestion_index, max(len(remaining) - 1, 0)),
+            discovery_example_index=0,
+            rule_operation_running=False,
+            evaluation_ref=None if changed_rules is not None else state.evaluation_ref,
+            evaluation=None if changed_rules is not None else state.evaluation,
+            evaluation_origins=() if changed_rules is not None else state.evaluation_origins,
+            evaluation_generation=state.evaluation_generation + (changed_rules is not None),
+            status=outcome.detail,
         )
+        effect = Effect("rules.suggestion-counts", None, _token(next_state))
+        return Transition(next_state, (effect,))
     if event.kind == "rules.history":
         outcome = event.result
         if not isinstance(outcome, RuleHistoryOutcome):
@@ -3746,17 +3847,32 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             if job is None:
                 return Transition(state)
             applying = bool(getattr(job.request, "apply", False))
+            error_details = []
+            if event.error_message:
+                error_details.append(event.error_message)
+            if job.progress:
+                folder, run = max(job.progress, key=lambda item: getattr(item[1], "updated_at", ""))
+                cursor_uid = getattr(run, "cursor_uid", None)
+                error_details.append(
+                    f"Last durable progress: {folder} · "
+                    f"{getattr(run, 'scanned_count', job.processed_count)} processed · "
+                    f"cursor UID {cursor_uid if cursor_uid is not None else '-'}."
+                )
+            if applying:
+                error_details.append(
+                    "Previously confirmed actions may already have completed. "
+                    "Inspect durable progress and mailbox state before retrying."
+                )
+            else:
+                error_details.append(
+                    "No actions were applied. Check the connection and rule configuration before retrying."
+                )
             updated = replace(
                 job,
                 status="failed",
                 updated_at=timestamp_now(),
                 error_title=f"Rule run failed ({event.error_type})",
-                error_detail=(
-                    "Previously confirmed actions may already have completed. "
-                    "Inspect durable progress and mailbox state before retrying."
-                    if applying
-                    else "No actions were applied. Check the connection and rule configuration before retrying."
-                ),
+                error_detail=" ".join(error_details),
             )
             next_state = replace(
                 state,
@@ -3957,6 +4073,11 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         processed_count = sum(getattr(report, "processed_count", 0) for _folder, report in reports)
         discovered_count = sum(getattr(report, "discovered_count", 0) for _folder, report in reports)
         skipped_history_count = sum(getattr(report, "skipped_history_count", 0) for _folder, report in reports)
+        learning_calls = sum(getattr(report, "learning_calls", 0) for _folder, report in reports)
+        auto_matchers_saved = sum(getattr(report, "new_matchers", 0) for _folder, report in reports)
+        review_suggestions = sum(getattr(report, "review_suggestions", 0) for _folder, report in reports)
+        rejected_candidates = sum(getattr(report, "rejected_candidates", 0) for _folder, report in reports)
+        deferred_learning = sum(getattr(report, "deferred_learning", 0) for _folder, report in reports)
         discovery_candidate_groups = sum(
             getattr(report, "discovery_candidate_groups", 0) for _folder, report in reports
         )
@@ -3974,6 +4095,13 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
         )
         updated = replace(
             updated,
+            discovery_observations=discovered_count,
+            learning_calls=learning_calls,
+            auto_matchers_saved=auto_matchers_saved,
+            review_suggestions=review_suggestions,
+            rejected_candidates=rejected_candidates,
+            deferred_learning=deferred_learning,
+            pending_suggestion_count=outcome.pending_suggestion_count,
             discovery_candidate_groups=discovery_candidate_groups,
             discovery_repeated_groups=discovery_repeated_groups,
             discovery_conflicts=discovery_conflicts,
@@ -3999,6 +4127,13 @@ def _reduce_jobs_event(state: WorkbenchState, event: EffectEvent) -> Transition:
             jobs=tuple(updated if item.id == job.id else item for item in state.jobs),
             status=message,
         )
+        if outcome.rules is not None:
+            next_state = replace(
+                next_state,
+                routing_rules=outcome.rules,
+                rules_generation=state.rules_generation + 1,
+                rules_error=None,
+            )
         if getattr(job.request, "apply", False):
             touched_folders = tuple(getattr(result, "touched_folders", ()) or ())
             if not touched_folders:

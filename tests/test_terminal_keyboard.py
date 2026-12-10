@@ -325,14 +325,19 @@ def test_rule_run_form_keys_toggle_folders_and_cycle_fields_without_mouse() -> N
     form = reduce(form.state, action_for_key("j", form.state).id)
     assert form.state.overlay.draft.field_index == 1
     form = reduce(form.state, action_for_key("space", form.state).id)
+    assert form.state.overlay.draft.purpose == "discover"
+    assert not form.state.overlay.draft.apply
+    form = reduce(form.state, action_for_key("space", form.state).id)
+    assert form.state.overlay.draft.purpose == "route"
+    form = reduce(form.state, action_for_key("j", form.state).id)
+    form = reduce(form.state, action_for_key("space", form.state).id)
     assert form.state.overlay.draft.apply
     form = reduce(form.state, action_for_key("j", form.state).id)
     form = reduce(form.state, action_for_key("l", form.state).id)
     assert form.state.overlay.draft.limit == 50
-
     empty_overlay = replace(
         form.state.overlay,
-        draft=replace(form.state.overlay.draft, folders=(), field_index=6),
+        draft=replace(form.state.overlay.draft, folders=(), field_index=7),
     )
     empty_form = replace(form.state, overlay=empty_overlay)
     submit = resolve_key("enter", empty_form)

@@ -143,7 +143,6 @@ def test_learning_store_persists_stable_discovery_suggestions_and_bounded_metada
     with sqlite3.connect(path) as connection:
         evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(matcher_discovery_evidence)")}
     assert "body" not in evidence_columns
-
     updated = store.record_discovery_suggestion(
         **{**values, "candidate_confidence": 0.95},
         evidence=(_discovery_evidence(1),),
@@ -160,6 +159,39 @@ def test_learning_store_persists_stable_discovery_suggestions_and_bounded_metada
             **values,
             evidence=({**_discovery_evidence(2), "body": "must not persist"},),
         )
+
+
+
+def test_matcher_suggestions_share_one_queue_across_learning_sources(tmp_path) -> None:
+    store = LearningStore(tmp_path / "learning.sqlite3")
+    for index, source in enumerate(("discovery", "background", "message"), start=1):
+        values = {
+            **_discovery_values(),
+            "classification_fingerprint": f"sha256:rule-{index}",
+            "candidate_fingerprint": f"sha256:candidate-{index}",
+            "source": source,
+            "support_count": index,
+        }
+        store.record_discovery_suggestion(
+            **values,
+            evidence=(_discovery_evidence(index),),
+        )
+
+    suggestions = store.discovery_suggestions(account_key="account-a", status="review")
+    assert {suggestion.source for suggestion in suggestions} == {"discovery", "background", "message"}
+    background = next(suggestion for suggestion in suggestions if suggestion.source == "background")
+    assert background.support_count == 2
+    assert background.candidate == {"from_address": "news@example.org"}
+    assert store.discovery_suggestion_counts(account_key="account-a") == (("newsletter", 3),)
+    store.set_discovery_suggestion_status(
+        account_key="account-a", proposal_id=background.proposal_id, status="accepted"
+    )
+    assert store.discovery_suggestion_counts(account_key="account-a") == (("newsletter", 2),)
+    assert background.candidate_confidence == 0.98
+    assert background.evidence[0].uid == 2
+    with sqlite3.connect(store.path) as connection:
+        evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(matcher_discovery_evidence)")}
+    assert "body" not in evidence_columns
 
 
 def test_learning_store_tracks_discovery_review_lifecycle_and_suppression(tmp_path) -> None:

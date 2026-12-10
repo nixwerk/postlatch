@@ -186,6 +186,10 @@ class RuleDiscoverySuggestionsOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class RuleSuggestionCountsOutcome:
+    counts: tuple[tuple[str, int], ...]
+
+@dataclass(frozen=True, slots=True)
 class RuleDiscoveryReviewRequest:
     operation: str
     proposal_id: str
@@ -221,6 +225,8 @@ class RuleRunPreflightOutcome:
 class RuleRunExecutionOutcome:
     job_id: str
     result: object
+    rules: RoutingRuleSet | None = None
+    pending_suggestion_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

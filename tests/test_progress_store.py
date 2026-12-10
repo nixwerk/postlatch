@@ -70,6 +70,57 @@ def test_begin_run_resumes_same_identity_and_preserves_stable_high_watermark(tmp
     assert store.results(first.id) == ()
 
 
+
+
+def test_failed_and_stopped_runs_resume_only_with_matching_identity(tmp_path) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    first = _begin(store)
+    checkpoint = store.record_result(
+        first.id,
+        uid=7,
+        outcome="moved",
+        winner_rule_id="invoice",
+        configured_action=RuleAction.MOVE,
+        applied=True,
+        confirmed=True,
+    )
+    failed = store.fail_run(checkpoint.id)
+    assert failed.status == "failed"
+    assert failed.completed_at is not None
+
+    resumed = _begin(store)
+    assert resumed.id == first.id
+    assert resumed.status == "active"
+    assert resumed.cursor_uid == 7
+    assert resumed.moved_count == 1
+
+    stopped = store.stop_run(resumed.id)
+    assert stopped.status == "stopped"
+    assert stopped.completed_at is not None
+    resumed_again = _begin(store)
+    assert resumed_again.id == first.id
+    assert resumed_again.status == "active"
+    assert resumed_again.cursor_uid == 7
+
+    store.fail_run(resumed_again.id)
+    incompatible = _begin(store, fingerprint="fingerprint-b")
+    assert incompatible.id != first.id
+    assert store.get_run(first.id).status == "superseded"
+
+def test_discovery_runs_use_distinct_progress_identities(tmp_path) -> None:
+    store = ProgressStore(tmp_path / "progress.sqlite3")
+    route = _begin(store, mode="full")
+    discovery = _begin(store, mode="discovery")
+    single_rule_discovery = _begin(store, mode="discovery-single-rule", rule_scope="invoice")
+
+    assert route.id != discovery.id
+    assert route.mode == "full"
+    assert discovery.mode == "discovery"
+    assert single_rule_discovery.mode == "discovery-single-rule"
+    assert _begin(store, mode="full").id == route.id
+    assert _begin(store, mode="discovery").id == discovery.id
+
+
 def test_changed_fingerprint_supersedes_old_run_and_starts_new_identity(tmp_path) -> None:
     store = ProgressStore(tmp_path / "progress.sqlite3")
     old = _begin(store)
@@ -396,6 +447,8 @@ def test_message_check_schema_contains_processing_metadata_only(tmp_path) -> Non
     assert b"MAIL-BODY-SECRET" not in database.read_bytes()
     assert check_scope_key(None) == "all"
     assert check_scope_key("invoice") == "rule:invoice"
+    assert check_scope_key(None, purpose="discover") == "discover:all"
+    assert check_scope_key("invoice", purpose="discover") == "discover:rule:invoice"
 
 
 def test_reset_folder_removes_check_history_for_only_that_account_and_folder(tmp_path) -> None:

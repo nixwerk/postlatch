@@ -483,6 +483,7 @@ def test_matcher_learning_is_typed_exclusive_and_fingerprinted() -> None:
     learned = proposal.to_matcher(id="learned-sender", rule=target, default_match_at=0.90)
     assert learned.origin is MatcherOrigin.LEARNED
     assert learned.learned_for == target.classification_fingerprint(0.90)
+    assert learned.learned_via == "background"
     changed = RoutingRule(
         target.id,
         target.enabled,

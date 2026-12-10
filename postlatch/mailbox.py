@@ -285,7 +285,7 @@ class MailboxItem:
     uid: int
     message: MailMessage | None = None
     skip_reason: str | None = None
-
+    error_code: str | None = None
 
 class FolderCatalog:
     """A read-only account-wide view of IMAP folder metadata."""
@@ -1118,15 +1118,21 @@ class ScopedMailbox:
                     if not isinstance(raw, bytes):
                         items[uid] = MailboxItem(uid=uid, skip_reason="server did not return BODY[] bytes")
                         continue
-                    items[uid] = MailboxItem(
-                        uid=uid,
-                        message=parse_message(
+                    try:
+                        message = parse_message(
                             uid,
                             raw,
                             max_body_chars=self._max_body_chars,
                             size_bytes=message_sizes[uid],
-                        ),
-                    )
+                        )
+                    except Exception:
+                        items[uid] = MailboxItem(
+                            uid=uid,
+                            skip_reason="message could not be parsed",
+                            error_code="MessageParseError",
+                        )
+                        continue
+                    items[uid] = MailboxItem(uid=uid, message=message)
         return tuple(items[uid] for uid in requested)
 
     def fetch_headers(self, uid: int) -> MailMessage | None:

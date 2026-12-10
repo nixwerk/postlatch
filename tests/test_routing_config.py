@@ -344,6 +344,46 @@ def test_duplicate_rule_ids_are_rejected(tmp_path: Path) -> None:
         load_routing_rules(path)
 
 
+def test_learned_via_is_optional_validated_and_round_trips(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    rule = RoutingRule(
+        "newsletter",
+        True,
+        RuleType.SEMANTIC,
+        action=RuleAction.KEEP,
+        definition="Recurring newsletters",
+    )
+    learned = RuleMatcher(
+        "learned-news",
+        True,
+        MatcherOrigin.LEARNED,
+        RuleMatch(from_address="news@example.org"),
+        learned_for=rule.classification_fingerprint(),
+    )
+    old_rules = RuleSet((replace(rule, matchers=(learned,)),))
+    path = tmp_path / "rules.toml"
+    write_routing_rules(old_rules, path)
+
+    loaded_old = load_routing_rules(path)
+    assert loaded_old.rules[0].matchers[0].learned_via is None
+    assert "learned_via" not in path.read_text(encoding="utf-8")
+
+    with_source = replace(learned, learned_via="message")
+    write_routing_rules(RuleSet((replace(rule, matchers=(with_source,)),)), path)
+    assert load_routing_rules(path).rules[0].matchers[0].learned_via == "message"
+
+    for origin in (MatcherOrigin.MANUAL, MatcherOrigin.MIGRATED):
+        with pytest.raises(RoutingModelError, match="only learned matchers"):
+            RuleMatcher(
+                f"{origin.value}-news",
+                True,
+                origin,
+                learned.match,
+                learned_via="message",
+            )
+
+
 def test_matcher_ids_conditions_and_learned_staleness_are_enforced() -> None:
     from dataclasses import replace
 

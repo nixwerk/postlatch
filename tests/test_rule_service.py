@@ -101,6 +101,7 @@ def test_editing_learned_matcher_condition_converts_it_to_manual(tmp_path: Path)
         MatcherOrigin.LEARNED,
         RuleMatch(from_address="news@example.org"),
         learned_for=rule.classification_fingerprint(),
+        learned_via="background",
     )
     rules = RuleSet((replace(rule, matchers=(learned,)),))
     path = tmp_path / "rules.toml"
@@ -119,6 +120,7 @@ def test_editing_learned_matcher_condition_converts_it_to_manual(tmp_path: Path)
 
     assert changed.origin is MatcherOrigin.MANUAL
     assert changed.learned_for is None
+    assert changed.learned_via is None
 
 
 def test_duplicate_rule_ids_are_rejected_and_spam_id_is_not_reserved(tmp_path: Path) -> None:

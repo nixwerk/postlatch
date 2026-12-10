@@ -19,14 +19,19 @@ RULE_RUN_MESSAGE_SELECTIONS: tuple[RuleRunMessageSelection, ...] = (
 )
 
 
+RuleRunPurpose = Literal["route", "discover"]
+DISCOVERY_RUN_MESSAGE_SELECTIONS: tuple[RuleRunMessageSelection, ...] = ("continue", "all")
+
+
 @dataclass(frozen=True, slots=True)
 class RuleRunHistoryRequest:
     folders: tuple[str, ...]
     rule_scope: str | None
     current_rules_fingerprint: str
 
+    purpose: RuleRunPurpose = "route"
 
-RULE_RUN_FIELDS = ("folders", "mode", "limit", "sort", "rule_scope", "messages", "submit")
+RULE_RUN_FIELDS = ("folders", "purpose", "mode", "limit", "sort", "rule_scope", "messages", "submit")
 RULE_RUN_LIMIT_CHOICES: tuple[int | None, ...] = (10, 50, 100, 500, 1000, 5000, 10000, None)
 T = TypeVar("T")
 
@@ -35,6 +40,7 @@ T = TypeVar("T")
 class RuleRunDraft:
     folders: tuple[str, ...] = ()
     apply: bool = False
+    purpose: RuleRunPurpose = "route"
     limit: int | None = 10
     sort: Literal["oldest", "newest"] = "oldest"
     rule_scope: str | None = None
@@ -44,6 +50,8 @@ class RuleRunDraft:
     folder_picker_open: bool = False
 
     def __post_init__(self) -> None:
+        if self.purpose not in {"route", "discover"}:
+            raise ValueError("unsupported rule-run purpose")
         if not isinstance(self.apply, bool):
             raise ValueError("apply mode must be a boolean")
         if self.limit is not None and (
@@ -54,6 +62,11 @@ class RuleRunDraft:
             raise ValueError("sort direction must be oldest or newest")
         if self.message_selection not in RULE_RUN_MESSAGE_SELECTIONS:
             raise ValueError("unsupported rule-run message selection")
+        if self.purpose == "discover":
+            if self.apply:
+                object.__setattr__(self, "apply", False)
+            if self.message_selection not in DISCOVERY_RUN_MESSAGE_SELECTIONS:
+                object.__setattr__(self, "message_selection", "continue")
         if not 0 <= self.field_index < len(RULE_RUN_FIELDS):
             raise ValueError("rule-run field index is out of range")
 
@@ -83,19 +96,24 @@ class RuleRunDraft:
 
     def cycle_value(self, delta: int, *, rule_ids: tuple[str, ...] = ()) -> RuleRunDraft:
         if self.field_index == 1:
-            apply = _cycle((False, True), self.apply, delta)
-            return replace(self, apply=apply)
+            purpose = _cycle(("route", "discover"), self.purpose, delta)
+            message_selection = self.message_selection
+            if purpose == "discover" and message_selection not in DISCOVERY_RUN_MESSAGE_SELECTIONS:
+                message_selection = "continue"
+            return replace(self, purpose=purpose, apply=False, message_selection=message_selection)
         if self.field_index == 2:
-            return replace(self, limit=_cycle(RULE_RUN_LIMIT_CHOICES, self.limit, delta))
+            if self.purpose == "discover":
+                return self
+            return replace(self, apply=_cycle((False, True), self.apply, delta))
         if self.field_index == 3:
-            return replace(self, sort=_cycle(("oldest", "newest"), self.sort, delta))
+            return replace(self, limit=_cycle(RULE_RUN_LIMIT_CHOICES, self.limit, delta))
         if self.field_index == 4:
-            return replace(self, rule_scope=_cycle((None, *rule_ids), self.rule_scope, delta))
+            return replace(self, sort=_cycle(("oldest", "newest"), self.sort, delta))
         if self.field_index == 5:
-            return replace(
-                self,
-                message_selection=_cycle(RULE_RUN_MESSAGE_SELECTIONS, self.message_selection, delta),
-            )
+            return replace(self, rule_scope=_cycle((None, *rule_ids), self.rule_scope, delta))
+        if self.field_index == 6:
+            selections = DISCOVERY_RUN_MESSAGE_SELECTIONS if self.purpose == "discover" else RULE_RUN_MESSAGE_SELECTIONS
+            return replace(self, message_selection=_cycle(selections, self.message_selection, delta))
         return self
 
     def to_request(self) -> RuleRunRequest:
@@ -108,6 +126,7 @@ class RuleRunDraft:
             sort=self.sort,
             rule_scope=self.rule_scope,
             message_selection=self.message_selection,
+            purpose=self.purpose,
         )
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from postlatch.mailbox import PartialMoveError, ProcessingMailbox, UnsafeMailboxOperation
+from postlatch.mailbox import PartialMoveError, ProcessingMailbox, UnsafeMailboxOperation, parse_message
 from tests.fakes import FolderAwareFakeClient, raw_message
 
 
@@ -133,6 +133,28 @@ def test_unknown_charset_in_fetched_batch_does_not_block_following_message() -> 
     assert items[0].message.body == "hello"
     assert items[1].message is not None
     assert items[1].message.subject == "Message 2"
+
+
+
+def test_parse_failure_is_isolated_to_its_uid(monkeypatch) -> None:
+    client = _client((1, 2, 3))
+    parse = parse_message
+
+    def parse_with_failure(uid: int, raw: bytes, **kwargs):
+        if uid == 2:
+            raise ValueError("malformed MIME payload")
+        return parse(uid, raw, **kwargs)
+
+    monkeypatch.setattr("postlatch.mailbox.parse_message", parse_with_failure)
+    with _mailbox(client) as mailbox:
+        items = mailbox.fetch_items((1, 2, 3), high_watermark_uid=3)
+
+    assert [item.uid for item in items] == [1, 2, 3]
+    assert items[0].message is not None
+    assert items[1].message is None
+    assert items[1].skip_reason == "message could not be parsed"
+    assert items[1].error_code == "MessageParseError"
+    assert items[2].message is not None
 
 
 def test_processing_mailbox_skips_oversized_and_disappeared_messages() -> None:

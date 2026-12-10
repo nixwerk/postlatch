@@ -71,6 +71,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
     selections: list[object] = []
     callback_results: list[tuple[str, int]] = []
     purposes: list[str] = []
+    apply_modes: list[bool] = []
 
     class Mailbox:
         def __init__(self, **kwargs: object) -> None:
@@ -89,6 +90,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
 
         def run(self, _mailbox, **kwargs: object):
             selections.append(kwargs["message_selection"])
+            apply_modes.append(kwargs["apply"])
             purposes.append(kwargs["purpose"])
             message = ProcessedMessage(10, "moved", destination="Archive", confirmed=True)
             progress = SimpleNamespace(scanned_count=1)
@@ -128,6 +130,7 @@ def test_rule_run_executes_each_folder_through_the_same_operation(monkeypatch, t
         password="secret",
     )
     assert purposes == ["route", "route", "discover"]
+    assert apply_modes == [True, True, False]
     assert selections == ["pending", "pending", "all"]
 
 
@@ -143,6 +146,8 @@ def test_discovery_rule_run_is_read_only() -> None:
     assert RuleRunRequest(("INBOX",), purpose="discover").purpose == "discover"
     with pytest.raises(ValueError, match="Matcher discovery is read-only"):
         RuleRunRequest(("INBOX",), apply=True, purpose="discover")
+    with pytest.raises(ValueError, match="supports only continue or all"):
+        RuleRunRequest(("INBOX",), purpose="discover", message_selection="pending")
 
 
 def test_rule_evaluation_operation_delegates_read_only_evaluation(monkeypatch) -> None:

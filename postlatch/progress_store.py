@@ -17,7 +17,8 @@ from .config import ImapSettings, Settings
 from .identity import APP_NAME
 from .routing_actions import RuleAction
 
-RunMode = Literal["full", "single-rule"]
+RunMode = Literal["full", "single-rule", "discovery", "discovery-single-rule"]
+ProgressPurpose = Literal["route", "discover"]
 SortDirection = Literal["oldest", "newest"]
 
 
@@ -116,8 +117,11 @@ class MessageCheckSummary:
     outdated: int
 
 
-def check_scope_key(rule_scope: str | None) -> str:
-    return "all" if rule_scope is None else f"rule:{rule_scope}"
+def check_scope_key(rule_scope: str | None, *, purpose: ProgressPurpose = "route") -> str:
+    if purpose not in {"route", "discover"}:
+        raise ProgressStoreError(f"unsupported progress purpose: {purpose}")
+    scope = "all" if rule_scope is None else f"rule:{rule_scope}"
+    return f"discover:{scope}" if purpose == "discover" else scope
 
 
 def default_progress_path() -> Path:
@@ -171,7 +175,8 @@ class ProgressStore:
         invalidated_uidvalidity = False
         with self._transaction() as connection:
             active_runs = connection.execute(
-                "SELECT * FROM runs WHERE account_key = ? AND source_folder = ? AND status = 'active'",
+                "SELECT * FROM runs WHERE account_key = ? AND source_folder = ? "
+                "AND status IN ('active', 'failed', 'stopped') ORDER BY updated_at DESC",
                 (account_key, source_folder),
             ).fetchall()
             resumable: sqlite3.Row | None = None
@@ -189,6 +194,13 @@ class ProgressStore:
                 same_rules = row["rules_fingerprint"] == rules_fingerprint
                 same_sort = row["sort_direction"] == sort_direction
                 if not new_run and same_rules and same_sort:
+                    if row["status"] != "active":
+                        connection.execute(
+                            "UPDATE runs SET status = 'active', completed_at = NULL, updated_at = ? WHERE id = ?",
+                            (now, row["id"]),
+                        )
+                        row = connection.execute("SELECT * FROM runs WHERE id = ?", (row["id"],)).fetchone()
+                        assert row is not None
                     resumable = row
                     break
                 connection.execute(
@@ -612,9 +624,9 @@ class ProgressStore:
             run = connection.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
             if run is None:
                 raise ProgressStoreError(f"run not found: {run_id}")
-            if run["status"] not in {"active", "completed"}:
+            if run["status"] not in {"active", "completed", "failed", "stopped"}:
                 raise ProgressStoreError(f"run cannot be retried: {run['status']}")
-            if run["status"] == "completed":
+            if run["status"] != "active":
                 connection.execute(
                     "UPDATE runs SET status = 'active', completed_at = NULL, updated_at = ? WHERE id = ?",
                     (_now(), run_id),
@@ -627,11 +639,33 @@ class ProgressStore:
             row = connection.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
             if row is None:
                 raise ProgressStoreError(f"run not found: {run_id}")
-            if row["status"] not in {"active", "completed"}:
+            if row["status"] not in {"active", "completed", "failed", "stopped"}:
                 raise ProgressStoreError(f"run cannot be invalidated: {row['status']}")
             connection.execute(
                 "UPDATE runs SET status = 'invalidated', updated_at = ?, completed_at = NULL WHERE id = ?",
                 (now, run_id),
+            )
+            updated = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            assert updated is not None
+            return _run_from_row(updated)
+
+    def fail_run(self, run_id: str) -> ProgressRun:
+        return self._set_terminal_status(run_id, "failed", {"active", "completed", "stopped"})
+
+    def stop_run(self, run_id: str) -> ProgressRun:
+        return self._set_terminal_status(run_id, "stopped", {"active"})
+
+    def _set_terminal_status(self, run_id: str, status: str, allowed_statuses: set[str]) -> ProgressRun:
+        now = _now()
+        with self._transaction() as connection:
+            row = connection.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise ProgressStoreError(f"run not found: {run_id}")
+            if row["status"] not in allowed_statuses:
+                raise ProgressStoreError(f"run cannot be marked {status}: {row['status']}")
+            connection.execute(
+                "UPDATE runs SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                (status, now, now, run_id),
             )
             updated = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             assert updated is not None
@@ -975,12 +1009,12 @@ def _validate_run_identity(
         raise ProgressStoreError("high-watermark UID must be a non-negative integer")
     if not isinstance(rules_fingerprint, str) or not rules_fingerprint:
         raise ProgressStoreError("rules fingerprint must be non-empty")
-    if mode not in {"full", "single-rule"}:
-        raise ProgressStoreError("run mode must be full or single-rule")
-    if mode == "single-rule" and (not isinstance(rule_scope, str) or not rule_scope):
-        raise ProgressStoreError("single-rule mode requires a rule scope")
-    if mode == "full" and rule_scope is not None:
-        raise ProgressStoreError("full mode cannot have a rule scope")
+    if mode not in {"full", "single-rule", "discovery", "discovery-single-rule"}:
+        raise ProgressStoreError("unsupported run mode")
+    if mode in {"single-rule", "discovery-single-rule"} and (not isinstance(rule_scope, str) or not rule_scope):
+        raise ProgressStoreError("single-rule modes require a rule scope")
+    if mode in {"full", "discovery"} and rule_scope is not None:
+        raise ProgressStoreError("full modes cannot have a rule scope")
     if sort_direction not in {"oldest", "newest"}:
         raise ProgressStoreError("sort direction must be oldest or newest")
 

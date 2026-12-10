@@ -59,6 +59,8 @@ class RuleRunRequest:
             raise ValueError("sort direction must be oldest or newest")
         if self.message_selection not in ("continue", "pending", "outdated", "errors", "all"):
             raise ValueError(f"unsupported message selection: {self.message_selection}")
+        if self.purpose == "discover" and self.message_selection not in {"continue", "all"}:
+            raise ValueError("Matcher discovery supports only continue or all message selection")
         if self.retry_errors and self.message_selection not in {"continue", "errors"}:
             raise ValueError("--retry-errors cannot be combined with this --messages selection")
         if self.retry_errors and self.message_selection == "continue":

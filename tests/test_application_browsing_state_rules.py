@@ -7,6 +7,7 @@ from pyjev.decisions import BundleDecision, ChoiceDecision
 from pyjev.results import BundleResult, ChoiceResult, NoulResult
 
 from postlatch.application.rules import RuleLearningOperation, RuleMigrationOperation
+from postlatch.learning_store import LearningStore
 from postlatch.message import MailMessage
 from postlatch.routing_actions import RuleAction
 from postlatch.routing_config import RoutingConfigError, write_routing_rules
@@ -138,6 +139,7 @@ def test_rule_learning_appends_matcher_to_existing_semantic_rule(
     assert saved_rule.type is RuleType.SEMANTIC
     assert saved_rule.description == target.description
     assert saved_rule.match_any == (target.match_any[0], candidate.match)
+    assert saved_rule.matchers[-1].learned_via == "message"
 
 
 def test_rule_learning_preview_reports_higher_priority_matcher_conflict(
@@ -377,3 +379,50 @@ def test_manual_learning_checks_competitors_in_target_future_scope(tmp_path: Pat
     assert preview.exclusive_probability == 0.50
     assert jev.state is not None
     assert [rule["id"] for rule in jev.state["competing_rules"]] == ["finance"]
+
+
+def test_single_message_review_is_stored_in_shared_suggestions_queue(tmp_path, monkeypatch) -> None:
+    message = MailMessage(
+        uid=12,
+        subject="delivery failure",
+        sender="Mailer Daemon <mailer-daemon@example.net>",
+        recipients=(),
+        date="",
+        body="private message body",
+        from_address="mailer-daemon@example.net",
+    )
+    candidate = next(item for item in build_rule_candidates(message) if item.id == "from_address_exact")
+    proposal = ExistingRuleProposal(candidate, 0.96, 0.82, 0.91, "review", "model", "request", 0.95)
+    monkeypatch.setattr("postlatch.application.rules.learn_existing_rule_proposal", lambda **kwargs: proposal)
+    target = RoutingRule(
+        id="delivery-failure",
+        enabled=True,
+        type=RuleType.SEMANTIC,
+        destination="Archive",
+        description="Delivery failure notices",
+    )
+    rules = RoutingRuleSet((target,))
+    store = LearningStore(tmp_path / "learning.sqlite3")
+
+    preview = RuleLearningOperation().propose(
+        message,
+        folder="INBOX.Junk",
+        target_rule_id=target.id,
+        existing_rules=rules,
+        account_key="account-a",
+        uidvalidity=7,
+        learning_store=store,
+    )
+
+    suggestions = store.discovery_suggestions(account_key="account-a", status="review")
+    assert preview.status == "review"
+    assert len(suggestions) == 1
+    suggestion = suggestions[0]
+    assert suggestion.source == "message"
+    assert suggestion.support_count == 1
+    assert suggestion.candidate == candidate.match.as_dict()
+    assert suggestion.candidate_confidence == 0.82
+    assert suggestion.safe_probability == 0.91
+    assert suggestion.evidence[0].uidvalidity == 7
+    assert suggestion.evidence[0].subject == "delivery failure"
+    assert not hasattr(suggestion.evidence[0], "body")

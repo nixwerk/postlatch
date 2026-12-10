@@ -12,7 +12,7 @@ from .routing_config import (
     rules_content_fingerprint,
     write_routing_rules,
 )
-from .routing_models import MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, rule_supports_learning
+from .routing_models import LearnedVia, MatcherOrigin, RoutingRule, RuleMatcher, RuleSet, rule_supports_learning
 from .rules import RuleMatch
 
 
@@ -54,9 +54,11 @@ class RoutingRuleService:
             if old is None:
                 reconciled.append(matcher)
             elif matcher.match == old.match:
-                reconciled.append(replace(matcher, origin=old.origin, learned_for=old.learned_for))
+                reconciled.append(
+                    replace(matcher, origin=old.origin, learned_for=old.learned_for, learned_via=old.learned_via)
+                )
             else:
-                reconciled.append(replace(matcher, origin=MatcherOrigin.MANUAL, learned_for=None))
+                reconciled.append(replace(matcher, origin=MatcherOrigin.MANUAL, learned_for=None, learned_via=None))
         replacement = replace(replacement, matchers=tuple(reconciled), match_any=(), match=None)
         updated = list(rules.rules)
         updated[index] = replacement
@@ -124,12 +126,13 @@ class RoutingRuleService:
         ):
             raise RoutingConfigError(f"duplicate Matcher ID in rule {rule_id}: {replacement.id}")
         if replacement.match != previous.match:
-            replacement = replace(replacement, origin=MatcherOrigin.MANUAL, learned_for=None)
+            replacement = replace(replacement, origin=MatcherOrigin.MANUAL, learned_for=None, learned_via=None)
         else:
             replacement = replace(
                 replacement,
                 origin=previous.origin,
                 learned_for=previous.learned_for,
+                learned_via=previous.learned_via,
             )
         for other in rules.rules:
             if other.id == rule_id:
@@ -177,7 +180,12 @@ class RoutingRuleService:
         rule = rules.rules[index]
         matcher_index = self._matcher_index(rule, matcher_id)
         matchers = list(rule.matchers)
-        matchers[matcher_index] = replace(matchers[matcher_index], origin=MatcherOrigin.MANUAL, learned_for=None)
+        matchers[matcher_index] = replace(
+            matchers[matcher_index],
+            origin=MatcherOrigin.MANUAL,
+            learned_for=None,
+            learned_via=None,
+        )
         updated_rule = replace(rule, matchers=tuple(matchers), match_any=(), match=None)
         updated = list(rules.rules)
         updated[index] = updated_rule
@@ -218,6 +226,7 @@ class RoutingRuleService:
         *,
         source_folder: str,
         expected_rules_fingerprint: str,
+        learned_via: LearnedVia | None = None,
     ) -> RoutingRuleMutationResult:
         rules = self.load()
         self._check_fingerprint(rules, expected_rules_fingerprint)
@@ -234,6 +243,7 @@ class RoutingRuleService:
                 origin=MatcherOrigin.LEARNED,
                 match=matcher,
                 learned_for=current.classification_fingerprint(rules.default_match_at),
+                learned_via=learned_via,
             ),
             source_folder=source_folder,
             expected_rules_fingerprint=expected_rules_fingerprint,

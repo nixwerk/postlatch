@@ -59,6 +59,7 @@ from .events import (
     RuleRunEffectRequest,
     RuleRunExecutionOutcome,
     RuleRunPreflightOutcome,
+    RuleSuggestionCountsOutcome,
     RuleTestOutcome,
 )
 from .folder_form import folder_form_prefix, folder_form_suffix
@@ -525,7 +526,7 @@ class TerminalRuntime:
         if spec.id == "editor.save":
             self._dispatch_action("editor.submit", self._active_editor_text())
             return
-        if spec.id in {"jobs.detail.down", "jobs.detail.up"}:
+        if spec.id in {"jobs.detail.down", "jobs.detail.up", "jobs.owner", "jobs.matcher"}:
             self._dispatch_action(
                 spec.id,
                 visible_result_capacity(self.state, max(self._terminal_height(), 8)),
@@ -1096,6 +1097,10 @@ class TerminalRuntime:
         service = self.session.routing_rule_service
         if service is None:
             raise RuntimeError("routing rules service is unavailable")
+        if effect.kind == "rules.suggestion-counts":
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            operation = MatcherDiscoveryReviewOperation(service, account_key=account_key)
+            return RuleSuggestionCountsOutcome(operation.pending_counts())
         if effect.kind == "rules.discovery.suggestions":
             request = effect.payload
             if not isinstance(request, RuleDiscoverySuggestionsRequest):
@@ -1125,7 +1130,7 @@ class TerminalRuntime:
             operation = request.operation
             if operation == "rule.add":
                 result = service.add(request.replacement)
-            elif operation == "rule.update":
+            elif operation in {"rule.update", "rule.learning"}:
                 result = service.update(request.rule_id, request.replacement)
             elif operation == "rule.toggle":
                 rule = next(rule for rule in service.load().rules if rule.id == request.rule_id)
@@ -1187,6 +1192,8 @@ class TerminalRuntime:
                 folder=request.detail.folder,
                 target_rule_id=request.rule_id,
                 existing_rules=request.rules,
+                account_key=request.ref.account_key,
+                uidvalidity=request.ref.uidvalidity,
             )
             return RuleLearningOutcome(request.ref, preview)
         if effect.kind == "rules.learn.save":
@@ -1250,6 +1257,7 @@ class TerminalRuntime:
                     folder,
                     current_rules_fingerprint=request.current_rules_fingerprint,
                     rule_scope=request.rule_scope,
+                    purpose=request.purpose,
                 )
                 for folder in request.folders
             )
@@ -1317,7 +1325,10 @@ class TerminalRuntime:
             from ..mailbox import ProcessingMailbox
             from ..preflight import preflight_source
 
-            operation = RuleRunOperation(self.session.settings, payload.rules)
+            rules_service = self.session.routing_rule_service
+            if rules_service is None:
+                raise RuntimeError("routing rules service is unavailable")
+            operation = RuleRunOperation(self.session.settings, payload.rules, rules_path=rules_service.path)
             preflight = operation.preflight(payload.request)
             delete_required = any(folder.requires_delete for folder in preflight.folders)
             summary = tuple(
@@ -1368,8 +1379,12 @@ class TerminalRuntime:
             if self._event_loop is None:
                 raise RuntimeError("terminal event loop is unavailable")
             from ..application.rule_run import RuleRunOperation
+            from ..application.rules import MatcherDiscoveryReviewOperation
 
-            operation = RuleRunOperation(self.session.settings, payload.rules)
+            rules_service = self.session.routing_rule_service
+            if rules_service is None:
+                raise RuntimeError("routing rules service is unavailable")
+            operation = RuleRunOperation(self.session.settings, payload.rules, rules_path=rules_service.path)
             bridge = _JobResultBridge(self, effect, payload)
             try:
                 result = operation.run(
@@ -1380,7 +1395,16 @@ class TerminalRuntime:
                 )
             finally:
                 bridge.finish()
-            return RuleRunExecutionOutcome(payload.job_id, result)
+            refreshed_rules = None
+            if payload.request.apply and any(
+                getattr(clean.report, "new_matchers", 0) > 0 for _folder, clean in result.results
+            ):
+                refreshed_rules = rules_service.load()
+                self._sync_rules(refreshed_rules)
+            account_key = account_identity_key(self.session.settings) if self.session.settings else "default"
+            suggestion_review = MatcherDiscoveryReviewOperation(rules_service, account_key=account_key)
+            pending_suggestion_count = sum(count for _rule_id, count in suggestion_review.pending_counts())
+            return RuleRunExecutionOutcome(payload.job_id, result, refreshed_rules, pending_suggestion_count)
 
         raise ValueError(f"Unsupported Jobs effect: {effect.kind}")
 

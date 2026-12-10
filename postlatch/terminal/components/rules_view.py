@@ -34,12 +34,15 @@ def rule_list_rows(state: WorkbenchState, *, width: int, focused: bool) -> Style
         active = sum(
             matcher.enabled and not matcher.is_stale(rule, rules.default_match_at) for matcher in rule.matchers
         )
+        learned = sum(matcher.origin.value == "learned" for matcher in rule.matchers)
+        pending = dict(state.pending_suggestion_counts).get(rule.id, 0)
         action = rule.action.value.upper()
         if rule.destination:
             action += f" → {rule.destination}"
         title = (
             f"{'>' if selected else ' '} {index + 1:>2} {enabled:<3} {rule.id} · {action} "
-            f"· {active} active / {stale} stale"
+            f"· learning {rule.learning.value} · {active} active / {stale} stale "
+            f"· {learned} learned · {pending} pending"
         )
         fragments.append((style, truncate_display_width(terminal_line(title), max(1, width - 1)) + "\n"))
     return fragments
@@ -97,14 +100,26 @@ def _rule_detail_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
     stale = sum(matcher.is_stale(rule, rules.default_match_at) for matcher in rule.matchers)
     learned = sum(matcher.origin.value == "learned" for matcher in rule.matchers)
     manual = sum(matcher.origin.value != "learned" for matcher in rule.matchers)
+    enabled = sum(matcher.enabled for matcher in rule.matchers)
+    pending = dict(state.pending_suggestion_counts).get(rule.id, 0)
+    learning_description = {
+        "off": "no new learning proposals",
+        "review": "proposals require explicit approval",
+        "auto": "save only when configured confidence and safety thresholds pass",
+    }[rule.learning.value]
     fragments: StyleAndTextTuples = [
         ("class:header", f" {terminal_line(rule.id)}\n"),
         ("", f" Type: {rule.type.value}\n"),
         ("", f" State: {'enabled' if rule.enabled else 'disabled'}\n"),
         ("", f" Action: {terminal_line(action)}\n"),
-        ("", f" Learning: {rule.learning.value}\n"),
+        ("", f" Learning: {rule.learning.value.title()} · {learning_description} (L to change)\n"),
         ("", f" Source folders: {terminal_line(', '.join(rule.source_folders) or 'all folders')}\n"),
-        ("", f" Matchers: {len(rule.matchers)} ({manual} manual/migrated, {learned} learned, {stale} stale)\n"),
+        (
+            "",
+            f" Matchers: {len(rule.matchers)} ({enabled} enabled, {manual} manual/migrated, "
+            f"{learned} learned, {stale} stale)\n",
+        ),
+        ("", f" Pending suggestions: {pending}\n"),
     ]
     if rule.recipe:
         fragments.append(("", f" Recipe: {terminal_line(rule.recipe)}\n"))
@@ -123,7 +138,17 @@ def _matcher_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
     rule = _selected_rule(state)
     if rule is None:
         return [("class:warning", " Select a rule before managing Matchers.\n")]
-    fragments: StyleAndTextTuples = [("class:header", f" {rule.id} · Matchers\n")]
+    stale_count = sum(matcher.is_stale(rule, state.routing_rules.default_match_at) for matcher in rule.matchers)
+    enabled_count = sum(matcher.enabled for matcher in rule.matchers)
+    learned_count = sum(matcher.origin.value == "learned" for matcher in rule.matchers)
+    pending_count = dict(state.pending_suggestion_counts).get(rule.id, 0)
+    fragments: StyleAndTextTuples = [
+        (
+            "class:header",
+            f" {rule.id} · Matchers · {len(rule.matchers)} total · {enabled_count} enabled · "
+            f"{learned_count} learned · {stale_count} stale · {pending_count} pending\n",
+        )
+    ]
     if not rule.matchers:
         fragments.append(("class:muted", " No Matchers are configured. Press n to add a manual Matcher.\n"))
         return fragments
@@ -146,11 +171,13 @@ def _matcher_rows(state: WorkbenchState, width: int) -> StyleAndTextTuples:
             fragments.append(("", f"   Condition: {terminal_line(describe_match(matcher.match))}\n"))
             if matcher.learned_for:
                 fragments.append(("class:muted", f"   Learned for: {terminal_line(matcher.learned_for)}\n"))
+            if matcher.origin.value == "learned":
+                fragments.append(("class:muted", f"   Learned via: {matcher.learned_via or 'unknown'}\n"))
             if stale:
                 fragments.append(
                     (
                         "class:warning",
-                        "   Definition changed. Revalidate before relying on this learned Matcher.\n",
+                        "   Rule definition changed. Revalidate this Matcher before relying on it.\n",
                     )
                 )
     return _fit(fragments, width)
@@ -227,7 +254,7 @@ def _discovery_suggestion_rows(state: WorkbenchState, width: int) -> StyleAndTex
     scope = f"Rule {terminal_line(filter_rule_id)}" if filter_rule_id else "all Rules"
     suggestions = state.discovery_suggestions
     fragments: StyleAndTextTuples = [
-        ("class:header", f" Matcher discovery suggestions · {len(suggestions)} pending · {scope}\n")
+        ("class:header", f" Matcher suggestions · {len(suggestions)} pending · {scope}\n")
     ]
     if not suggestions:
         fragments.append(
@@ -239,7 +266,8 @@ def _discovery_suggestion_rows(state: WorkbenchState, width: int) -> StyleAndTex
         style = "class:list.selected" if selected else ""
         candidate = describe_match(matcher_values(suggestion.candidate))
         row = (
-            f"{'>' if selected else ' '} {suggestion.rule_id} · support {suggestion.support_count} · "
+            f"{'>' if selected else ' '} {suggestion.rule_id} · {suggestion.source} · "
+            f"support {suggestion.support_count} · "
             f"safe {suggestion.safe_probability:.0%} · {candidate}"
         )
         fragments.append((style, truncate_display_width(terminal_line(row), max(1, width - 1)) + "\n"))
@@ -257,6 +285,7 @@ def _discovery_suggestion_detail_rows(state: WorkbenchState, width: int) -> Styl
     fragments: StyleAndTextTuples = [
         ("class:header", f" Matcher suggestion · {terminal_line(suggestion.rule_id)}\n"),
         ("", f" Proposal ID: {terminal_line(suggestion.proposal_id)}\n"),
+        ("", f" Source: {terminal_line(suggestion.source)}\n"),
         ("", f" Action: {terminal_line(suggestion.target_action)}\n"),
         ("", f" Candidate: {terminal_line(describe_match(matcher_values(suggestion.candidate)))}\n"),
         ("", f" Support: {suggestion.support_count} messages · {suggestion.sample_match_count} sample matches\n"),

@@ -279,7 +279,7 @@ def _parse_rule_matcher(value: object, label: str) -> RuleMatcher:
 
 
 def _probability(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (float, int)):
+    if isinstance(value, bool) or not isinstance(value, float | int):
         raise RoutingConfigError(f"{label} must be a probability")
     if not math.isfinite(value) or not 0 <= value <= 1:
         raise RoutingConfigError(f"{label} must be between 0 and 1")

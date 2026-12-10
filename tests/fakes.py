@@ -89,7 +89,7 @@ class FolderAwareFakeClient:
         folder_uids = self.folders[self.selected_folder]
         if criteria == "ALL":
             return list(folder_uids)
-        if isinstance(criteria, (list, tuple)):
+        if isinstance(criteria, list | tuple):
             if len(criteria) == 2 and str(criteria[0]).upper() == "UID":
                 selector = str(criteria[1])
                 if ":" in selector:
@@ -271,7 +271,7 @@ class ConfigStoreFakeClient:
         self._maybe_fail("search")
         if self.selected_folder is None:
             raise AssertionError("SEARCH requires a selected folder")
-        if not isinstance(criteria, (list, tuple)) or len(criteria) == 0 or len(criteria) % 3:
+        if not isinstance(criteria, list | tuple) or len(criteria) == 0 or len(criteria) % 3:
             raise AssertionError(f"unsupported config-store search criteria: {criteria!r}")
         if any(str(criteria[index]).upper() != "HEADER" for index in range(0, len(criteria), 3)):
             raise AssertionError(f"unsupported config-store search criteria: {criteria!r}")

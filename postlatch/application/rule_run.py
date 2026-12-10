@@ -33,7 +33,7 @@ class RuleRunRequest:
     purpose: RuleRunPurpose = "route"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.folders, (tuple, list)) or not self.folders:
+        if not isinstance(self.folders, tuple | list) or not self.folders:
             raise ValueError("at least one source folder is required")
         folders = tuple(self.folders)
         if any(not isinstance(folder, str) or not folder.strip() or folder != folder.strip() for folder in folders):

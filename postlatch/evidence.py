@@ -75,6 +75,9 @@ class MailboxContext:
     source_folder: str | None = None
 
 
+_DEFAULT_MAILBOX_CONTEXT = MailboxContext()
+
+
 @dataclass(frozen=True, slots=True)
 class MessageEvidence:
     mailbox_context: MailboxContext
@@ -122,11 +125,10 @@ def organizational_domain(domain: str | None) -> str | None:
 def build_message_evidence(
     message: MailMessage,
     *,
-    context: MailboxContext = MailboxContext(),
+    context: MailboxContext = _DEFAULT_MAILBOX_CONTEXT,
     trusted_authserv_ids: tuple[str, ...] = (),
     trusted_provider_headers: tuple[str, ...] = (),
 ) -> MessageEvidence:
-
     from_address = _mailbox(message.from_display_name, message.from_address or message.sender)
     reply_to = _mailbox("", message.reply_to) if message.reply_to else None
     sender_header = _mailbox("", message.sender_header) if message.sender_header else None

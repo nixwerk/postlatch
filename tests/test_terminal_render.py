@@ -222,7 +222,6 @@ def test_footer_shortcuts_are_derived_from_action_registry() -> None:
 
 
 def test_help_explains_explicit_analysis_and_destructive_confirmation() -> None:
-
     rendered = "".join(text for _, text in help_fragments(WorkbenchState()))
 
     assert "e explains the current result without re-evaluation" in rendered

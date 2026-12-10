@@ -297,7 +297,7 @@ class TerminalRuntime:
             hasattr(self, "_editor_buffer")
             and _buffer is self._editor_buffer
             and self.state.mode is UiMode.FORM
-            and isinstance(self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay))
+            and isinstance(self.state.overlay, FolderCreateOverlay | FolderRenameOverlay)
         ):
             self.state = reduce(self.state, "folder-form.name-changed", _buffer.text).state
         if (
@@ -711,7 +711,7 @@ class TerminalRuntime:
             if was_mode is UiMode.EDIT:
                 self._editor_buffer.text = ""
                 self._secret_buffer.text = ""
-            elif was_mode is UiMode.FORM and isinstance(previous_overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+            elif was_mode is UiMode.FORM and isinstance(previous_overlay, FolderCreateOverlay | FolderRenameOverlay):
                 self._editor_buffer.text = ""
             elif was_mode is UiMode.SEARCH:
                 self._query_buffer.text = ""
@@ -720,7 +720,7 @@ class TerminalRuntime:
             self.application.layout.focus(self._header_window)
         elif self.state.mode is UiMode.FORM:
             overlay = self.state.overlay
-            if isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+            if isinstance(overlay, FolderCreateOverlay | FolderRenameOverlay):
                 if was_mode is not UiMode.FORM:
                     initial_value = (
                         overlay.draft.leaf if isinstance(overlay, FolderCreateOverlay) else overlay.draft.new_leaf
@@ -1449,9 +1449,7 @@ class TerminalRuntime:
                     self._secret_window if overlay.secret else self._editor_window,
                 ]
             )
-        if self.state.mode is UiMode.FORM and isinstance(
-            self.state.overlay, (FolderCreateOverlay, FolderRenameOverlay)
-        ):
+        if self.state.mode is UiMode.FORM and isinstance(self.state.overlay, FolderCreateOverlay | FolderRenameOverlay):
             overlay = self.state.overlay
             self._editor_window.height = Dimension.exact(1)
             prefix_height = 3 if isinstance(overlay, FolderCreateOverlay) else 4

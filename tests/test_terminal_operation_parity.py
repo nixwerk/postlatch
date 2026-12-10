@@ -47,7 +47,7 @@ def _decorated_cli_paths(tree: ast.Module) -> set[tuple[str, ...]]:
     prefixes = _cli_group_prefixes(tree)
     paths: set[tuple[str, ...]] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         for decorator in node.decorator_list:
             if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):

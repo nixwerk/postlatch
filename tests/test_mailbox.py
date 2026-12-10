@@ -114,7 +114,7 @@ class FakeClient:
         self._maybe_fail("search")
         if criteria == "ALL":
             return list(self.uids)
-        if isinstance(criteria, (list, tuple)):
+        if isinstance(criteria, list | tuple):
             if len(criteria) == 2 and str(criteria[0]).upper() == "UID":
                 requested = int(criteria[1])
                 return [uid for uid in self.uids if uid == requested]
@@ -1966,7 +1966,7 @@ class SummaryFakeClient(FakeClient):
             "RFC822.SIZE",
         ):
             return super().fetch(messages, data, modifiers)
-        messages = (messages,) if isinstance(messages, (str, int)) else tuple(messages)
+        messages = (messages,) if isinstance(messages, str | int) else tuple(messages)
         self.fetches.append((messages, data))
         headers = (
             b"From: Sender <sender@example.org>\r\nSubject: Page row\r\nDate: Today\r\n"

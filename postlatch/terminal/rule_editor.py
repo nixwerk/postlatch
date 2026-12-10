@@ -88,7 +88,7 @@ def parse_rule_editor(text: str) -> RoutingRule:
             raise ValueError("source_folders must be an array of folder names")
         if definition is not None and not isinstance(definition, str):
             raise ValueError("definition must be a string")
-        if match_at is not None and (isinstance(match_at, bool) or not isinstance(match_at, (int, float))):
+        if match_at is not None and (isinstance(match_at, bool) or not isinstance(match_at, int | float)):
             raise ValueError("match_at must be a probability")
         if not isinstance(options, Mapping):
             raise ValueError("options must be an inline table")

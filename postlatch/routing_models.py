@@ -118,7 +118,7 @@ class LearningPolicy:
             "min_exclusive_probability",
         ):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, int | float):
                 raise RoutingModelError(f"{name} must be a probability")
             if not math.isfinite(value) or not 0 <= value <= 1:
                 raise RoutingModelError(f"{name} must be between 0 and 1")
@@ -197,19 +197,19 @@ class RoutingRule:
         object.__setattr__(self, "definition", definition)
         object.__setattr__(self, "description", definition)
         if self.match_at is not None:
-            if isinstance(self.match_at, bool) or not isinstance(self.match_at, (float, int)):
+            if isinstance(self.match_at, bool) or not isinstance(self.match_at, float | int):
                 raise RoutingModelError("rule match_at must be a probability")
             if not math.isfinite(self.match_at) or not 0 <= self.match_at <= 1:
                 raise RoutingModelError("rule match_at must be between 0 and 1")
             object.__setattr__(self, "match_at", float(self.match_at))
         if self.match_at is not None and definition is None:
             raise RoutingModelError("match_at is only valid when a rule has a definition")
-        if not isinstance(self.matchers, (tuple, list)):
+        if not isinstance(self.matchers, tuple | list):
             raise RoutingModelError("matchers must be a sequence")
         matchers = tuple(self.matchers)
         if any(not isinstance(matcher, RuleMatcher) for matcher in matchers):
             raise RoutingModelError("matchers entries must be RuleMatcher values")
-        if not isinstance(self.match_any, (tuple, list)):
+        if not isinstance(self.match_any, tuple | list):
             raise RoutingModelError("match_any must be a sequence")
         legacy_matches = tuple(self.match_any)
         if any(not isinstance(matcher, RuleMatch) for matcher in legacy_matches):
@@ -267,7 +267,7 @@ class RoutingRule:
             raise RoutingModelError("recipe is only valid for recipe rules")
         elif self.options:
             raise RoutingModelError("options are only valid for recipe rules")
-        if not isinstance(self.source_folders, (tuple, list)):
+        if not isinstance(self.source_folders, tuple | list):
             raise RoutingModelError("source_folders must be a sequence")
         folders = tuple(self.source_folders)
         if any(not isinstance(folder, str) or not folder.strip() or folder != folder.strip() for folder in folders):
@@ -346,7 +346,7 @@ class RuleEvidenceSettings:
     def __post_init__(self) -> None:
         for field_name in ("trusted_authserv_ids", "trusted_provider_headers"):
             values = getattr(self, field_name)
-            if not isinstance(values, (tuple, list)):
+            if not isinstance(values, tuple | list):
                 raise RoutingModelError(f"{field_name} must be a sequence")
             values = tuple(values)
             if any(not isinstance(value, str) or not value.strip() or value != value.strip() for value in values):
@@ -367,7 +367,7 @@ class RuleSet:
     learning_policy: LearningPolicy = field(default_factory=LearningPolicy)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.rules, (tuple, list)):
+        if not isinstance(self.rules, tuple | list):
             raise RoutingModelError("rules must be a sequence")
         rules = tuple(self.rules)
         if any(not isinstance(rule, RoutingRule) for rule in rules):
@@ -387,7 +387,7 @@ class RuleSet:
                 raise RoutingModelError("fallback_destination must be a non-empty folder name")
             if self.fallback_destination != self.fallback_destination.strip():
                 raise RoutingModelError("fallback_destination must not have surrounding whitespace")
-        if isinstance(self.default_match_at, bool) or not isinstance(self.default_match_at, (float, int)):
+        if isinstance(self.default_match_at, bool) or not isinstance(self.default_match_at, float | int):
             raise RoutingModelError("default_match_at must be a probability")
         if not math.isfinite(self.default_match_at) or not 0 <= self.default_match_at <= 1:
             raise RoutingModelError("default_match_at must be between 0 and 1")
@@ -432,14 +432,14 @@ class RuleEvaluation:
             raise RoutingModelError("evaluation state must be match, no_match, error, or skipped") from exc
         object.__setattr__(self, "state", state)
         if self.confidence is not None:
-            if isinstance(self.confidence, bool) or not isinstance(self.confidence, (float, int)):
+            if isinstance(self.confidence, bool) or not isinstance(self.confidence, float | int):
                 raise RoutingModelError("evaluation confidence must be a probability")
             if not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
                 raise RoutingModelError("evaluation confidence must be between 0 and 1")
             object.__setattr__(self, "confidence", float(self.confidence))
         if self.detail is not None and not isinstance(self.detail, str):
             raise RoutingModelError("evaluation detail must be a string")
-        if not isinstance(self.matcher_ids, (tuple, list)) or any(
+        if not isinstance(self.matcher_ids, tuple | list) or any(
             not isinstance(matcher_id, str) or RULE_ID_PATTERN.fullmatch(matcher_id) is None
             for matcher_id in self.matcher_ids
         ):

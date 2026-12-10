@@ -230,7 +230,7 @@ def load_legacy_spam_configuration(path: Path | None = None) -> LegacySpamConfig
     if set(raw_policy) - policy_keys:
         raise ConfigError(f"unknown key in legacy spam.policy: {sorted(set(raw_policy) - policy_keys)[0]}")
     for name, value in raw_policy.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
             raise ConfigError(f"legacy spam.policy.{name} must be a probability")
         policy[name] = float(value)
 

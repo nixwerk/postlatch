@@ -577,7 +577,7 @@ class FolderManager:
             listed_folders = client.list_folders()
             folders = []
             for _, raw_delimiter, raw_name in listed_folders:
-                if not isinstance(raw_name, (str, bytes)):
+                if not isinstance(raw_name, str | bytes):
                     raise ValueError("folder listing contains an invalid mailbox name")
                 folder_name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else raw_name
                 folders.append((folder_name, _normalize_folder_delimiter(raw_delimiter)))
@@ -1785,7 +1785,7 @@ def _iter_chunks(values: Sequence[int], size: int) -> Iterator[tuple[int, ...]]:
 def _normalize_folder_flags(flags: object) -> frozenset[bytes]:
     if flags is None:
         return frozenset()
-    values = (flags,) if isinstance(flags, (bytes, str)) else flags
+    values = (flags,) if isinstance(flags, bytes | str) else flags
     return frozenset(
         value.upper() if isinstance(value, bytes) else str(value).upper().encode("utf-8") for value in values
     )
@@ -1838,7 +1838,7 @@ def _safe_cause_code(exc: Exception) -> str | None:
     exception_name = type(exc).__name__.casefold()
     if isinstance(exc, TimeoutError) or "timeout" in exception_name:
         return "timeout"
-    if isinstance(exc, (ConnectionError, imaplib.IMAP4.abort)):
+    if isinstance(exc, ConnectionError | imaplib.IMAP4.abort):
         return "connection-abort"
     if isinstance(exc, imaplib.IMAP4.error):
         return "protocol-error"
@@ -1900,13 +1900,13 @@ def _fetch_flags_value(data: Mapping[Any, Any]) -> frozenset[bytes | str] | None
     values = data.get(b"FLAGS", data.get("FLAGS"))
     if values is None:
         return None
-    if isinstance(values, (bytes, str)):
+    if isinstance(values, bytes | str):
         values = (values,)
     try:
         flags = frozenset(values)
     except TypeError:
         return None
-    return flags if all(isinstance(flag, (bytes, str)) for flag in flags) else None
+    return flags if all(isinstance(flag, bytes | str) for flag in flags) else None
 
 
 def _fetch_size_value(data: Mapping[Any, Any]) -> int | None:

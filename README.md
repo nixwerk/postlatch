@@ -29,7 +29,7 @@ python -m pip install -e '.[dev]'
 
 ## Runtime compatibility
 
-Python 3.11+ and PyJEV 0.2.x are required. postlatch uses PyJEV `DecisionEngine` for semantic execution and explicitly selects TypeSafe, which is currently required for embedded-image analysis.
+Python 3.11+, PyJEV 0.2.x, and Vaultconfig 0.3.2 through 0.4.x are supported. postlatch uses PyJEV `DecisionEngine` for semantic execution and explicitly selects TypeSafe, which is currently required for embedded-image analysis.
 
 ## Configure
 

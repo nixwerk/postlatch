@@ -1070,7 +1070,7 @@ def _reduce_rule_run_form(state: WorkbenchState, action_id: str) -> Transition:
 
 def _reduce_folder_form(state: WorkbenchState, action_id: str, value: object = None) -> Transition:
     overlay = state.overlay
-    if state.mode is not UiMode.FORM or not isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+    if state.mode is not UiMode.FORM or not isinstance(overlay, FolderCreateOverlay | FolderRenameOverlay):
         return Transition(state)
     if action_id == "folder-form.cancel":
         return Transition(replace(state, mode=UiMode.NORMAL, overlay=None, status="Cancelled."))

@@ -9,6 +9,11 @@ obtains the IMAP password, not where it is written in TOML. `postlatch config sh
 displays the selected source, effective vault minimum, and non-secret `vault_path`, but never a password, vault
 passphrase, or ciphertext, and does not connect to IMAP.
 
+Postlatch uses Vaultconfig's public `vaultconfig.secrets` API for encrypted-file and optional
+keyring storage. Vaultconfig 0.3.2 through 0.4.x are supported. The optional Vaultconfig 0.4
+local agent is not required: Postlatch opens the configured FileVault directly for the current
+operation.
+
 ```toml
 [imap.auth]
 source = "prompt"

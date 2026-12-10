@@ -532,7 +532,7 @@ def _learning_state(
 
 
 def _probability(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise RuleError(f"Jev returned invalid {label}")
     probability = float(value)
     if not math.isfinite(probability) or not 0 <= probability <= 1:

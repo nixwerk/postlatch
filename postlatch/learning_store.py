@@ -653,7 +653,7 @@ def _evidence(value: object) -> DiscoveryEvidenceRecord:
 
 
 def _probability(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"{label} must be a probability")
     probability = float(value)
     if not math.isfinite(probability) or not 0 <= probability <= 1:

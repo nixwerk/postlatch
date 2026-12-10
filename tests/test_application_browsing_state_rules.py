@@ -191,7 +191,6 @@ def test_rule_learning_preview_reports_higher_priority_matcher_conflict(
 
 
 def test_spam_id_is_an_ordinary_removable_rule(tmp_path: Path) -> None:
-
     spam = RoutingRule(
         id="spam",
         enabled=True,

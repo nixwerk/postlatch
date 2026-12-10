@@ -330,7 +330,7 @@ def _probability(value: Any) -> float:
 
 
 def _bounded_number(value: Any, minimum: float, maximum: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError("pyjev returned a non-numeric image signal")
     number = float(value)
     if not math.isfinite(number) or not minimum <= number <= maximum:

@@ -1147,7 +1147,7 @@ def action_for_key(key: str, state: WorkbenchState) -> ActionSpec | None:
     sequence = ("g", "g") if key == "gg" else tuple(key.split()) if " " in key else ()
     if sequence:
         return _sequence_action(sequence, context)
-    if context.mode is UiMode.FORM and isinstance(state.overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+    if context.mode is UiMode.FORM and isinstance(state.overlay, FolderCreateOverlay | FolderRenameOverlay):
         if key == "escape":
             return _ACTION_BY_ID["folder-form.cancel"]
         if key in {"enter", "c-s"}:
@@ -1271,7 +1271,7 @@ def action_availability(spec: ActionSpec, state: WorkbenchState) -> ActionResolu
         return ActionResolution(spec, False, "A session operation is still running.")
     if spec.id == "folder-form.submit":
         overlay = state.overlay
-        if not isinstance(overlay, (FolderCreateOverlay, FolderRenameOverlay)):
+        if not isinstance(overlay, FolderCreateOverlay | FolderRenameOverlay):
             return ActionResolution(spec, False, "Folder form is unavailable.")
         try:
             folder_form_request(overlay)

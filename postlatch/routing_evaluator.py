@@ -293,7 +293,7 @@ def _read_bundle_result(result: object, expected_keys: set[str]) -> tuple[dict[s
         if not isinstance(child, NoulResult):
             raise RoutingEvaluationError(f"routing question {name} returned a non-Noul result")
         value = child.value
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, int | float):
             raise RoutingEvaluationError(f"pyjev returned invalid probability for {name}")
         probability = float(value)
         if not math.isfinite(probability) or not 0 <= probability <= 1:

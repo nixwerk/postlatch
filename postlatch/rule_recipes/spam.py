@@ -94,7 +94,7 @@ class SpamRecipe:
             raise ValueError(f"unknown Spam recipe option: {sorted(unknown)[0]}")
         validated = defaults.copy()
         for key, value in options.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, int | float):
                 raise ValueError(f"Spam recipe option {key} must be a probability")
             probability = float(value)
             if not math.isfinite(probability) or not 0 <= probability <= 1:
@@ -125,7 +125,7 @@ class SpamRecipe:
         if set(results) != set(SIGNAL_NAMES):
             raise ValueError("Spam recipe results are missing required signals")
         for name, value in results.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, int | float):
                 raise ValueError(f"Spam signal {name} must be a finite probability in [0, 1]")
             if not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"Spam signal {name} must be a finite probability in [0, 1]")

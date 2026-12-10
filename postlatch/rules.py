@@ -108,7 +108,7 @@ class MailRule:
             raise RuleError("rule id must match [a-z0-9][a-z0-9-]{0,63}")
         if not isinstance(self.enabled, bool):
             raise RuleError("rule enabled must be a boolean")
-        if not isinstance(self.source_folders, (tuple, list)) or not self.source_folders:
+        if not isinstance(self.source_folders, tuple | list) or not self.source_folders:
             raise RuleError("rule source_folders must be a non-empty list of folder names")
         folders = tuple(self.source_folders)
         if any(not isinstance(folder, str) or not folder.strip() for folder in folders):
@@ -136,7 +136,7 @@ class RuleSet:
     rules: tuple[MailRule, ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.rules, (tuple, list)):
+        if not isinstance(self.rules, tuple | list):
             raise RuleError("rules must be a sequence")
         rules = tuple(self.rules)
         if any(not isinstance(rule, MailRule) for rule in rules):

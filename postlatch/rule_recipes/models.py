@@ -21,7 +21,7 @@ class RecipeEvaluation:
     def __post_init__(self) -> None:
         object.__setattr__(self, "state", EvaluationState(self.state))
         if self.confidence is not None:
-            if isinstance(self.confidence, bool) or not isinstance(self.confidence, (float, int)):
+            if isinstance(self.confidence, bool) or not isinstance(self.confidence, float | int):
                 raise ValueError("recipe confidence must be a probability")
             if not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
                 raise ValueError("recipe confidence must be between 0 and 1")
